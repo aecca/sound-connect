@@ -21,8 +21,10 @@ pub const SERVICE: &str = "00000000-DECA-FADE-DECA-DEAFDECACAFF";
 /// Serial Port, whose channel carries BMAP on the QuietComfort 35 and 35 II.
 pub const CHANNEL_SERVICE: &str = "00001101-0000-1000-8000-00805F9B34FB";
 
-/// Models this driver knows, by the product ID the headset reports.
-const MODELS: [(u16, &str); 2] = [(0x400c, "QuietComfort 35"), (0x4020, "QuietComfort 35 II")];
+/// Models this driver knows, by the product ID the headset reports, and
+/// whether they've been tried on real hardware. A user has tried a
+/// QuietComfort 35 II, its paired devices included.
+const MODELS: [(u16, &str, bool); 2] = [(0x400c, "QuietComfort 35", false), (0x4020, "QuietComfort 35 II", true)];
 
 /// Noise cancelling levels, as the QuietComfort 35 encodes them.
 const NOISE_LEVELS: [(ListeningMode, u8); 4] = [
@@ -102,13 +104,13 @@ impl BoseDriver {
 
     /// The device as apps see it, once the headset has said what it is.
     fn identify(&mut self, product_id: u16) -> Update {
-        let Some((_, model)) = MODELS.iter().find(|(id, _)| *id == product_id) else {
+        let Some(&(_, model, tested)) = MODELS.iter().find(|(id, _, _)| *id == product_id) else {
             return Update::Unsupported(format!("This Bose model (product 0x{product_id:04x}) isn't supported yet."));
         };
         self.device = Device {
             brand: Brand::Bose,
-            model: (*model).to_owned(),
-            tested: false,
+            model: model.to_owned(),
+            tested,
             battery: BatteryLayout::Single,
             modes: vec![
                 Mode { mode: ListeningMode::Off, name: "Off" },
@@ -372,6 +374,7 @@ mod tests {
         let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x20, 0x02]), now);
         let [Update::Device(device)] = &output.updates[..] else { panic!("{:?}", output.updates) };
         assert_eq!(device.model, "QuietComfort 35 II");
+        assert!(device.tested);
         assert_eq!(device.features, [Feature::VoicePrompts, Feature::ActionButtonNoiseCancelling]);
     }
 
@@ -384,6 +387,7 @@ mod tests {
         let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x0c, 0x00]), now);
         let [Update::Device(device)] = &output.updates[..] else { panic!("{:?}", output.updates) };
         assert_eq!(device.features, [Feature::VoicePrompts]);
+        assert!(!device.tested);
         assert!(driver.set(Setting::Feature(Feature::ActionButtonNoiseCancelling, true), now).is_empty());
     }
 
