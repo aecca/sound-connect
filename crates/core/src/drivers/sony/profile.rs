@@ -5,6 +5,7 @@
 //! (MIT) and Gadgetbridge's per-model coordinators. Only models marked
 //! `tested` have been tried on real hardware by this project.
 
+use super::Protocol;
 use super::command::{Request, auto_off_choices};
 use crate::device::{Ambient, BatteryLayout, Brand, Device, Feature, ListeningMode, Mode, NoiseButton};
 use crate::equalizer::EqLayout;
@@ -13,6 +14,8 @@ use crate::equalizer::EqLayout;
 pub(super) struct Profile {
     /// The model's name, or "" when it isn't recognized.
     pub model: &'static str,
+    /// The protocol the model speaks.
+    pub protocol: Protocol,
     pub tested: bool,
     pub battery: BatteryLayout,
     pub wind_reduction: bool,
@@ -32,6 +35,7 @@ pub(super) struct Profile {
 /// common v2 one. Anything they don't answer simply stays hidden.
 const UNKNOWN: Profile = Profile {
     model: "",
+    protocol: Protocol::V2,
     tested: false,
     battery: BatteryLayout::Single,
     wind_reduction: false,
@@ -59,8 +63,20 @@ const fn earbuds(model: &'static str, wind_reduction: bool, speak_to_chat_option
 }
 
 /// Name fragments (upper case) and the profile they identify.
-const PROFILES: [(&[&str], Profile); 8] = [
+const PROFILES: [(&[&str], Profile); 9] = [
     (&["WH-1000XM5"], Profile { tested: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) }),
+    // The older protocol has no setting for what the NC/AMB button switches
+    // between. Gadgetbridge lists wind noise reduction for this model.
+    (
+        &["WH-1000XM4"],
+        Profile {
+            model: "WH-1000XM4",
+            protocol: Protocol::V1,
+            wind_reduction: true,
+            speak_to_chat_options: true,
+            ..UNKNOWN
+        },
+    ),
     (&["WH-1000XM6"], over_ear("WH-1000XM6", EqLayout::TenBands)),
     (&["WH-CH720N"], plain_over_ear("WH-CH720N", false)),
     // Sony Device Center lists a wear sensor on the ULT WEAR.
@@ -164,6 +180,8 @@ mod tests {
         assert_eq!(profile_for("LinkBuds S").model, "LinkBuds S");
         assert_eq!(profile_for("wh-1000xm6").equalizer, Some(EqLayout::TenBands));
         assert_eq!(profile_for("Some Speaker"), UNKNOWN);
+        assert_eq!(profile_for("WH-1000XM4").protocol, Protocol::V1);
+        assert_eq!(profile_for("WF-1000XM4").protocol, Protocol::V2);
     }
 
     #[test]
@@ -203,6 +221,10 @@ mod tests {
         assert!(!profile_for("WH-CH720N").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("ULT WEAR").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("WH-1000XM6").initial_requests().contains(&Request::Equalizer(EqLayout::TenBands)));
+        // Everything the WH-1000XM5 is asked but the NC/AMB button.
+        let xm4 = profile_for("WH-1000XM4").initial_requests();
+        let xm5 = profile_for("WH-1000XM5").initial_requests();
+        assert_eq!(xm4, xm5[..xm5.len() - 1]);
     }
 
     #[test]
@@ -215,6 +237,11 @@ mod tests {
 
         let wf = profile_for("WF-1000XM5").device("WF-1000XM5");
         assert!(wf.modes.iter().any(|mode| mode.mode == ListeningMode::WindReduction));
+
+        let xm4 = profile_for("WH-1000XM4").device("WH-1000XM4");
+        assert_eq!(xm4.features, xm5.features);
+        assert_eq!(xm4.modes.len(), 4);
+        assert!(xm4.noise_button.is_empty() && xm4.speak_to_chat_options && !xm4.tested);
 
         let unknown = profile_for("Sony Speaker").device("Sony Speaker");
         assert_eq!((unknown.model.as_str(), unknown.tested), ("Sony Speaker", false));

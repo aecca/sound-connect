@@ -2,21 +2,31 @@
 //!
 //! One request may be in flight; the headset ACKs it with the sequence
 //! number to use next, and every message the headset sends must be ACKed
-//! back.
+//! back. Both protocols talk this way; only their messages differ.
 
-use std::mem::discriminant;
+use std::mem::{Discriminant, discriminant};
 use std::time::Instant;
 
 use super::command::{Reply, Request, parse, parse_table_2};
 use super::frame::{FrameReader, Message, kind};
+use super::{Protocol, command_v1};
 use crate::driver::Frame;
 use crate::queue::StopAndWait;
 
-#[derive(Default)]
 pub(super) struct Session {
+    protocol: Protocol,
     seq: u8,
     reader: FrameReader,
-    requests: StopAndWait<Request>,
+    requests: StopAndWait<Outgoing>,
+}
+
+/// A request in its protocol's bytes. Its sequence number is only known once
+/// it goes out.
+#[derive(Clone, Debug)]
+struct Outgoing {
+    request: Discriminant<Request>,
+    kind: u8,
+    payload: Vec<u8>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,12 +36,17 @@ pub(super) struct Received {
 }
 
 impl Session {
+    pub fn new(protocol: Protocol) -> Self {
+        Self { protocol, seq: 0, reader: FrameReader::default(), requests: StopAndWait::default() }
+    }
+
     /// Queues a request and returns any frame to write now. A noise-control
     /// or equalizer change replaces one of its kind that hasn't gone out yet.
+    /// Requests the headset's protocol has no message for are dropped.
     pub fn request(&mut self, request: Request, now: Instant) -> Vec<Frame> {
+        let Some(outgoing) = self.outgoing(&request) else { return Vec::new() };
         let coalesces = matches!(request, Request::SetNoiseControl(_) | Request::SetEqualizerBands(_));
-        let kind = discriminant(&request);
-        self.requests.push(request, |queued| coalesces && discriminant(queued) == kind);
+        self.requests.push(outgoing, |queued| coalesces && queued.request == discriminant(&request));
         self.send_next(now)
     }
 
@@ -43,13 +58,7 @@ impl Session {
                 self.requests.complete();
             } else {
                 received.writes.push(Message::ack_for(message.seq).encode());
-                // The two tables share opcodes; each is read by its own parser.
-                let reply = match message.kind {
-                    kind::COMMAND => parse(&message.payload),
-                    kind::COMMAND_2 => parse_table_2(&message.payload),
-                    _ => None,
-                };
-                received.replies.extend(reply);
+                received.replies.extend(self.parse(&message));
             }
         }
         received.writes.extend(self.send_next(now));
@@ -57,15 +66,34 @@ impl Session {
     }
 
     pub fn tick(&mut self, now: Instant) -> Vec<Frame> {
-        self.requests.tick(now).map(|request| self.encode(&request)).into_iter().collect()
+        self.requests.tick(now).map(|outgoing| self.encode(outgoing)).into_iter().collect()
     }
 
     fn send_next(&mut self, now: Instant) -> Vec<Frame> {
-        self.requests.next(now).map(|request| self.encode(&request)).into_iter().collect()
+        self.requests.next(now).map(|outgoing| self.encode(outgoing)).into_iter().collect()
     }
 
-    fn encode(&self, request: &Request) -> Frame {
-        Message { kind: request.kind(), seq: self.seq, payload: request.payload() }.encode()
+    fn outgoing(&self, request: &Request) -> Option<Outgoing> {
+        let (kind, payload) = match self.protocol {
+            Protocol::V2 => (request.kind(), request.payload()),
+            Protocol::V1 => (kind::COMMAND, command_v1::payload(request)?),
+        };
+        Some(Outgoing { request: discriminant(request), kind, payload })
+    }
+
+    fn encode(&self, outgoing: Outgoing) -> Frame {
+        Message { kind: outgoing.kind, seq: self.seq, payload: outgoing.payload }.encode()
+    }
+
+    /// The two tables share opcodes, and so do the two protocols: each
+    /// message is read by the parser of its own.
+    fn parse(&self, message: &Message) -> Option<Reply> {
+        match (self.protocol, message.kind) {
+            (Protocol::V2, kind::COMMAND) => parse(&message.payload),
+            (Protocol::V2, kind::COMMAND_2) => parse_table_2(&message.payload),
+            (Protocol::V1, kind::COMMAND) => command_v1::parse(&message.payload),
+            _ => None,
+        }
     }
 }
 
@@ -85,7 +113,7 @@ mod tests {
     #[test]
     fn sends_one_request_at_a_time() {
         let now = Instant::now();
-        let mut s = Session::default();
+        let mut s = Session::new(Protocol::V2);
         assert_eq!(s.request(Request::Init, now), [Message::command(0, vec![0x00, 0x00]).encode()]);
         assert!(s.request(Request::Battery, now).is_empty());
 
@@ -97,7 +125,7 @@ mod tests {
     #[test]
     fn acks_and_parses_what_the_headset_sends() {
         let now = Instant::now();
-        let mut s = Session::default();
+        let mut s = Session::new(Protocol::V2);
         let reply = Message::command(0, vec![0x23, 0x00, 0x21, 0x00]).encode();
         let received = s.receive(&reply, now);
         assert_eq!(received.writes, [Message::ack_for(0).encode()]);
@@ -107,7 +135,7 @@ mod tests {
     #[test]
     fn reads_each_table_with_its_own_parser() {
         let now = Instant::now();
-        let mut s = Session::default();
+        let mut s = Session::new(Protocol::V2);
         // In the second table, f7 0c is another setting, not Speak-to-Chat.
         let received = s.receive(&Message::command_2(0, vec![0xf7, 0x0c, 0x00]).encode(), now);
         assert_eq!(received.writes, [Message::ack_for(0).encode()]);
@@ -121,7 +149,7 @@ mod tests {
     #[test]
     fn keeps_only_the_latest_pending_noise_change() {
         let now = Instant::now();
-        let mut s = Session::default();
+        let mut s = Session::new(Protocol::V2);
         s.request(Request::Init, now);
         for level in [5, 10, 15] {
             let nc = NoiseControl {
@@ -137,9 +165,28 @@ mod tests {
     }
 
     #[test]
+    fn speaks_the_older_protocol_to_older_headsets() {
+        let now = Instant::now();
+        let mut s = Session::new(Protocol::V1);
+        assert_eq!(s.request(Request::Init, now), [Message::command(0, vec![0x00, 0x00]).encode()]);
+        // It has no message for switching which device plays.
+        assert!(s.request(Request::PlayFrom(*b"AA:BB:CC:DD:EE:FF"), now).is_empty());
+        s.request(Request::Battery, now);
+        let received = s.receive(&ack(1), now);
+        assert_eq!(received.writes, [Message::command(1, vec![0x10, 0x00]).encode()]);
+        // Nothing else was queued.
+        assert!(s.receive(&ack(0), now).writes.is_empty());
+
+        let received = s.receive(&Message::command(1, vec![0x11, 0x00, 0x46, 0x00]).encode(), now);
+        assert_eq!(received.replies, [Reply::Battery(Battery { level: 70, charging: false })]);
+        // A newer headset's battery reply means something else here.
+        assert!(s.receive(&Message::command(0, vec![0x23, 0x00, 0x21, 0x00]).encode(), now).replies.is_empty());
+    }
+
+    #[test]
     fn resends_an_unanswered_request_with_the_same_sequence_number() {
         let start = Instant::now();
-        let mut s = Session::default();
+        let mut s = Session::new(Protocol::V2);
         let init = s.request(Request::Init, start);
         assert_eq!(s.tick(start + Duration::from_secs(1)), init);
     }

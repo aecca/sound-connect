@@ -1,7 +1,8 @@
-//! Sony headphones, over the control protocol of their phone app (v2:
-//! WH-1000XM5 and newer).
+//! Sony headphones, over the control protocol of their phone app: v2 for the
+//! WH-1000XM5 and newer, the older v1 for the WH-1000XM4.
 
 mod command;
+mod command_v1;
 mod frame;
 mod profile;
 mod session;
@@ -15,15 +16,30 @@ use session::Session;
 use crate::device::{Device, Feature, Setting, Update};
 use crate::driver::{Driver, Frame, Output};
 
-/// The control service of v2 headsets, the ones this driver speaks to.
+/// The control service of v2 headsets.
 pub const SERVICE: &str = "956C7B26-D49A-4BA8-B03F-B17D393CB6E2";
-/// The control service of older (v1) headsets. They're recognized so the app
-/// can say they aren't supported yet.
+/// The control service of older (v1) headsets.
 pub const SERVICE_V1: &str = "96CC203E-5068-46AD-B32D-E316F5E069BA";
+
+/// Which of Sony's two control protocols a headset speaks, known from the
+/// service it offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    /// Older headsets, on [`SERVICE_V1`]. Only the models with a profile for
+    /// it are supported.
+    V1,
+    /// The WH-1000XM5 and newer, on [`SERVICE`].
+    V2,
+}
+
+/// Until a headset reports an ambient sound level, Ambient Sound starts at
+/// the highest.
+const AMBIENT_LEVEL: u8 = 20;
 
 pub struct SonyDriver {
     device: Device,
     profile: Profile,
+    protocol: Protocol,
     session: Session,
     /// Sony takes the whole noise-control state in each change, so the last
     /// one the headset reported is kept to build the next.
@@ -35,12 +51,13 @@ pub struct SonyDriver {
 }
 
 impl SonyDriver {
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str, protocol: Protocol) -> Self {
         let profile = profile_for(name);
         Self {
             device: profile.device(name),
             profile,
-            session: Session::default(),
+            protocol,
+            session: Session::new(protocol),
             noise: None,
             chat: None,
             devices: None,
@@ -76,7 +93,7 @@ impl SonyDriver {
     fn handle(&mut self, reply: Reply, now: Instant) -> (Vec<Update>, Vec<Frame>) {
         let ask = |driver: &mut Self, request| driver.session.request(request, now);
         match reply {
-            Reply::Ready { v2: true, table2: true } => (Vec::new(), ask(self, Request::Table2Functions)),
+            Reply::Ready { protocol: Protocol::V2, table2: true } => (Vec::new(), ask(self, Request::Table2Functions)),
             Reply::Table2Functions(functions) => {
                 self.devices = device_list(&functions);
                 let writes = self.devices.map(|list| ask(self, Request::ConnectedDevices(list))).unwrap_or_default();
@@ -93,16 +110,20 @@ impl SonyDriver {
 
     fn updates(&mut self, reply: Reply) -> Vec<Update> {
         match reply {
-            Reply::Ready { v2: true, .. } | Reply::Table2Functions(_) | Reply::PlayedFrom => Vec::new(),
-            Reply::Ready { v2: false, .. } => {
-                vec![Update::Unsupported("This headset uses an older protocol that isn't supported yet.".into())]
-            }
+            // A headset on the newer service that answers in the older protocol.
+            Reply::Ready { protocol, .. } if protocol != self.protocol => vec![older_protocol()],
+            Reply::Ready { .. } | Reply::Table2Functions(_) | Reply::PlayedFrom => Vec::new(),
             Reply::Firmware(version) => vec![Update::Firmware(version)],
             Reply::Battery(battery) => vec![Update::Battery(battery)],
             Reply::EarbudBattery { left, right } => vec![Update::Earbuds { left, right }],
             Reply::CaseBattery(battery) => vec![Update::CaseBattery(battery)],
             Reply::Codec(codec) => vec![Update::Codec(codec)],
-            Reply::NoiseControl(noise) => {
+            Reply::NoiseControl(mut noise) => {
+                // Older headsets report level 0 outside Ambient Sound: the
+                // last level is kept to go back to.
+                if noise.ambient_level == 0 {
+                    noise.ambient_level = self.noise.map_or(AMBIENT_LEVEL, |last| last.ambient_level);
+                }
                 self.noise = Some(noise);
                 vec![
                     Update::Mode(noise.mode),
@@ -131,8 +152,12 @@ impl Driver for SonyDriver {
     }
 
     fn start(&mut self, now: Instant) -> Output {
+        let device = Update::Device(self.device.clone());
+        if self.protocol == Protocol::V1 && self.profile.protocol != Protocol::V1 {
+            return Output { writes: Vec::new(), updates: vec![device, older_protocol()] };
+        }
         let writes = self.request_all(self.profile.initial_requests(), now);
-        Output { writes, updates: vec![Update::Device(self.device.clone())] }
+        Output { writes, updates: vec![device] }
     }
 
     fn receive(&mut self, bytes: &[u8], now: Instant) -> Output {
@@ -194,6 +219,10 @@ impl Driver for SonyDriver {
     }
 }
 
+fn older_protocol() -> Update {
+    Update::Unsupported("This headset uses an older protocol that isn't supported yet.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,7 +239,7 @@ mod tests {
     #[test]
     fn starts_by_describing_the_headset_and_asking_for_its_state() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         let output = driver.start(now);
         assert_eq!(output.writes, [Message::command(0, vec![0x00, 0x00]).encode()]);
         assert!(matches!(&output.updates[..], [Update::Device(device)] if device.model == "WH-1000XM5"));
@@ -219,7 +248,7 @@ mod tests {
     #[test]
     fn turns_replies_into_updates() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         driver.start(now);
         let output = headset_says(&mut driver, &[0x67, 0x17, 0x01, 0x01, 0x01, 0x00, 0x14], now);
         assert_eq!(
@@ -233,7 +262,7 @@ mod tests {
     #[test]
     fn builds_noise_changes_on_the_reported_state() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         // Before the headset reports its state there's nothing to build on.
         assert!(driver.set(Setting::Mode(ListeningMode::NoiseCancelling), now).is_empty());
 
@@ -245,14 +274,14 @@ mod tests {
     #[test]
     fn turns_the_headset_off() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         assert_eq!(driver.set(Setting::PowerOff, now), [Message::command(0, vec![0x24, 0x03, 0x01]).encode()]);
     }
 
     #[test]
     fn ignores_settings_the_headset_does_not_have() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-CH720N");
+        let mut driver = SonyDriver::new("WH-CH720N", Protocol::V2);
         assert!(driver.set(Setting::Feature(Feature::SpeakToChat, true), now).is_empty());
         assert!(driver.set(Setting::Feature(Feature::VoicePrompts, true), now).is_empty());
         assert!(driver.set(Setting::Feature(Feature::PauseWhenTakenOff, true), now).is_empty());
@@ -270,7 +299,7 @@ mod tests {
     #[test]
     fn lists_connected_devices_and_switches_which_plays() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WF-1000XM5");
+        let mut driver = SonyDriver::new("WF-1000XM5", Protocol::V2);
         // Before the headset says how it lists them, there's nothing to switch.
         assert!(driver.set(Setting::PlayFrom("AA:BB:CC:DD:EE:FF".into()), now).is_empty());
 
@@ -304,7 +333,7 @@ mod tests {
     #[test]
     fn changes_speak_to_chat_options_together() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         assert!(driver.set(Setting::SpeakToChatEnd(SpeakToChatEnd::Never), now).is_empty());
 
         let output = headset_says(&mut driver, &[0xfb, 0x0c, 0x01, 0x00], now);
@@ -319,7 +348,7 @@ mod tests {
     #[test]
     fn turns_off_and_pauses_when_taken_off() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM5");
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
         let output = headset_says(&mut driver, &[0x27, 0x05, 0x10, 0x00], now);
         assert_eq!(output.updates, [Update::AutoOff(AutoOff::WhenTakenOff)]);
         let output = headset_says(&mut driver, &[0xf7, 0x01, 0x00], now);
@@ -332,10 +361,67 @@ mod tests {
     }
 
     #[test]
-    fn reports_older_headsets_as_unsupported() {
+    fn reports_older_headsets_without_a_profile_as_unsupported() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM4");
+        let mut driver = SonyDriver::new("WH-1000XM3", Protocol::V1);
+        let output = driver.start(now);
+        assert!(output.writes.is_empty());
+        assert!(matches!(&output.updates[..], [Update::Device(_), Update::Unsupported(_)]));
+
+        // One on the newer service that answers in the older protocol.
+        let mut driver = SonyDriver::new("Sony Headset", Protocol::V2);
         let output = headset_says(&mut driver, &[0x01, 0x00, 0x40, 0x10], now);
         assert!(matches!(&output.updates[..], [Update::Unsupported(_)]));
+    }
+
+    #[test]
+    fn speaks_the_older_protocol_to_a_wh_1000xm4() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WH-1000XM4", Protocol::V1);
+        let output = driver.start(now);
+        assert_eq!(output.writes, [Message::command(0, vec![0x00, 0x00]).encode()]);
+        assert!(matches!(&output.updates[..], [Update::Device(device)] if device.model == "WH-1000XM4"));
+        // The handshake's answer starts nothing more.
+        let output = headset_says(&mut driver, &[0x01, 0x00, 0x40, 0x10], now);
+        assert!(output.updates.is_empty());
+        assert_eq!(output.writes[1..], [Message::command(1, vec![0x04, 0x02]).encode()]);
+
+        let output = headset_says(&mut driver, &[0x11, 0x00, 0x46, 0x00], now);
+        assert_eq!(output.updates, [Update::Battery(Battery { level: 70, charging: false })]);
+    }
+
+    #[test]
+    fn keeps_the_ambient_level_of_an_older_headset_outside_ambient_sound() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WH-1000XM4", Protocol::V1);
+        // Noise cancelling, which reports level 0.
+        let output = headset_says(&mut driver, &[0x67, 0x02, 0x01, 0x02, 0x02, 0x01, 0x00, 0x00], now);
+        assert_eq!(
+            output.updates,
+            [Update::Mode(ListeningMode::NoiseCancelling), Update::AmbientLevel(20), Update::FocusOnVoice(false)]
+        );
+        let frames = driver.set(Setting::Mode(ListeningMode::Ambient), now);
+        assert_eq!(frames, [Message::command(1, vec![0x68, 0x02, 0x11, 0x02, 0x00, 0x01, 0x00, 20]).encode()]);
+
+        headset_says(&mut driver, &[0x69, 0x02, 0x01, 0x02, 0x00, 0x01, 0x00, 0x08], now);
+        let output = headset_says(&mut driver, &[0x69, 0x02, 0x01, 0x02, 0x01, 0x01, 0x00, 0x00], now);
+        assert_eq!(output.updates[..2], [Update::Mode(ListeningMode::WindReduction), Update::AmbientLevel(8)]);
+        let frames = driver.set(Setting::Mode(ListeningMode::Ambient), now);
+        assert_eq!(frames, [Message::command(1, vec![0x68, 0x02, 0x11, 0x02, 0x00, 0x01, 0x00, 8]).encode()]);
+    }
+
+    #[test]
+    fn keeps_speak_to_chat_voice_focus_of_an_older_headset() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WH-1000XM4", Protocol::V1);
+        let output = headset_says(&mut driver, &[0xfb, 0x05, 0x00, 0x01, 0x01, 0x00], now);
+        assert_eq!(
+            output.updates,
+            [Update::VoiceSensitivity(VoiceSensitivity::High), Update::SpeakToChatEnd(SpeakToChatEnd::Short)]
+        );
+        let frames = driver.set(Setting::SpeakToChatEnd(SpeakToChatEnd::Never), now);
+        assert_eq!(frames, [Message::command(1, vec![0xfc, 0x05, 0x00, 0x01, 0x01, 0x03]).encode()]);
+        // What the older protocol doesn't have isn't sent.
+        assert!(driver.set(Setting::NoiseButton(NoiseButton::AmbientOff), now).is_empty());
     }
 }
