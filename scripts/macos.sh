@@ -73,8 +73,43 @@ core() {
   mv "$out/bindings/sound_connect_coreFFI.h" "$out/include/"
   mv "$out/bindings/sound_connect_coreFFI.modulemap" "$out/include/module.modulemap"
   rm -rf "$out/bindings"
-  xcodebuild -create-xcframework -library "$lib" \
-    -headers "$out/include" -output "$out/SoundConnectCoreFFI.xcframework" >/dev/null
+  xcframework "$lib" "$out/include" "$out/SoundConnectCoreFFI.xcframework"
+}
+
+# Wraps a static library and its headers in an XCFramework, the way
+# `xcodebuild -create-xcframework` does, so building needs only the Command
+# Line Tools (xcode-select --install) and not the whole of Xcode.
+xcframework() { # <static library> <headers dir> <output>
+  local lib=$1 headers=$2 out=$3 archs arch id plist_archs=""
+  archs="$(lipo -archs "$lib" | tr ' ' '\n' | sort)"
+  id="macos-$(paste -sd_ - <<<"$archs")"
+  for arch in $archs; do plist_archs+="<string>$arch</string>"; done
+
+  rm -rf "$out"
+  mkdir -p "$out/$id"
+  cp "$lib" "$out/$id/"
+  cp -R "$headers" "$out/$id/Headers"
+  cat > "$out/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AvailableLibraries</key>
+  <array>
+    <dict>
+      <key>BinaryPath</key><string>$(basename "$lib")</string>
+      <key>HeadersPath</key><string>Headers</string>
+      <key>LibraryIdentifier</key><string>$id</string>
+      <key>LibraryPath</key><string>$(basename "$lib")</string>
+      <key>SupportedArchitectures</key><array>$plist_archs</array>
+      <key>SupportedPlatform</key><string>macos</string>
+    </dict>
+  </array>
+  <key>CFBundlePackageType</key><string>XFWK</string>
+  <key>XCFrameworkFormatVersion</key><string>1.0</string>
+</dict>
+</plist>
+EOF
 }
 
 native() { # <debug|release> <bundle path>
@@ -86,7 +121,9 @@ native() { # <debug|release> <bundle path>
 }
 
 relaunch() { # <bundle path>
-  pkill -f "$1/Contents/MacOS/" || true
+  # Quits every running copy, an installed one in /Applications too: only
+  # one app at a time can hold the headphones' control channel.
+  pkill -x "$(defaults read "$PWD/$1/Contents/Info" CFBundleExecutable)" || true
   open "$1"
   echo "Opened $1"
 }

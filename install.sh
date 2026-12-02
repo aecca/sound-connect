@@ -82,7 +82,8 @@ install_macos() {
   fi
 
   if [ "$MODE" = source ]; then
-    [ -d /Applications/Xcode.app ] || fail "Building from source on a Mac needs Xcode, from the App Store."
+    xcrun --find swift >/dev/null 2>&1 ||
+      fail "Building from source on a Mac needs Apple's Command Line Tools. Run: xcode-select --install"
     ensure_rust
     local src
     src="$(source_dir)"
