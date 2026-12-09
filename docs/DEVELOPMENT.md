@@ -19,7 +19,7 @@ Sound Connect talks to headphones over a Bluetooth serial channel (RFCOMM) using
 
 ## Mac
 
-Needs Xcode and Rust ([rustup.rs](https://rustup.rs)).
+Needs Rust ([rustup.rs](https://rustup.rs)) and Apple's Command Line Tools (`xcode-select --install`). The full Xcode app also works but isn't required.
 
 ```sh
 scripts/macos.sh run       # build a debug copy of the app and open it
