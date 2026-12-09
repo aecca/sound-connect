@@ -1,25 +1,31 @@
 //! Sony's requests and the replies parsed from what the headset sends.
 //!
-//! Byte layouts follow the v2 protocol (WH-1000XM5 and newer) as documented
+//! Byte layouts here are the v2 protocol's (WH-1000XM5 and newer), as documented
 //! by Gadgetbridge, Sony Device Center (`libs/sony-protocol`) and
 //! SonyHeadphonesClient (`libmdr`). The basics (noise control, battery,
 //! codec, equalizer, DSEE, Speak-to-Chat) are checked against a WH-1000XM5;
 //! the rest come from those projects and messages they captured from other
 //! models, as the tests say, and haven't been tried on hardware here yet.
+//! Older headsets write the same requests and replies in the layouts of
+//! [`super::command_v1`].
 
+use super::Protocol;
 use super::frame::kind;
 use crate::device::{AutoOff, Battery, ConnectedDevice, ListeningMode, NoiseButton, SpeakToChatEnd, VoiceSensitivity};
 use crate::equalizer::{EqBands, EqLayout, EqPreset, Equalizer};
 
-/// How a headset lays out its noise-control message. Read from its replies
-/// and kept in [`NoiseControl`], so changes go back in the same layout.
+/// How a headset lays out its noise-control message: with wind noise
+/// reduction or without. Read from its replies and kept in [`NoiseControl`],
+/// so changes go back in the same layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum NoiseLayout {
-    /// `.. on, ambient, focus, level` (WH-1000XM5).
+    /// `.. on, ambient, focus, level` (WH-1000XM5). In the older protocol,
+    /// noise cancelling is on or off.
     #[default]
     Standard,
     /// `.. on, ambient, wind, focus, level` (WF-1000XM4 and WF-1000XM5, per
-    /// Gadgetbridge).
+    /// Gadgetbridge). In the older protocol, noise cancelling, wind noise
+    /// reduction or neither (WH-1000XM4).
     WithWind,
 }
 
@@ -36,6 +42,9 @@ pub(super) enum DeviceList {
 pub(super) struct ChatOptions {
     pub sensitivity: VoiceSensitivity,
     pub end: SpeakToChatEnd,
+    /// Older headsets send a focus-on-voice setting of Speak-to-Chat's own
+    /// along with these. It goes back as it came; newer ones don't have it.
+    pub voice_focus: bool,
 }
 
 /// Sony sends and takes the whole noise-control state in one message.
@@ -92,11 +101,10 @@ pub(super) enum Request {
 /// What the headset sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Reply {
-    /// The handshake's answer. `v2` is false for older headsets, which this
-    /// app doesn't support yet; `table2` says whether it has the second
-    /// command table.
+    /// The handshake's answer, in the layout of the protocol the headset
+    /// speaks. `table2` says whether it has the second command table.
     Ready {
-        v2: bool,
+        protocol: Protocol,
         table2: bool,
     },
     Firmware(String),
@@ -137,7 +145,7 @@ const AUTO_OFF_WEARING: u8 = 0x05;
 /// Its choices, as Sony's app offers them, and the two bytes each is sent as.
 const AUTO_OFF_CODES: [(AutoOff, [u8; 2]); 2] = [(AutoOff::WhenTakenOff, [0x10, 0x00]), (AutoOff::Never, [0x11, 0x00])];
 /// Timers the same setting can also hold, set by other apps: minutes, by
-/// the first byte.
+/// the first byte. Older headsets have all but the last.
 const AUTO_OFF_TIMERS: [(u8, u16); 5] = [(0x00, 5), (0x01, 30), (0x02, 60), (0x03, 180), (0x04, 15)];
 /// What the NC/AMB button switches between, among the noise-control settings.
 const NOISE_BUTTON: u8 = 0x30;
@@ -203,13 +211,7 @@ impl Request {
             Self::PauseWhenTakenOff => vec![0xf6, PAUSE_WHEN_TAKEN_OFF],
             Self::SetPauseWhenTakenOff(on) => vec![0xf8, PAUSE_WHEN_TAKEN_OFF, u8::from(!on)],
             Self::AutoOff => vec![0x26, AUTO_OFF_WEARING],
-            Self::SetAutoOff(choice) => {
-                let (_, code) = AUTO_OFF_CODES
-                    .iter()
-                    .find(|(offered, _)| offered == choice)
-                    .expect("only offered choices are sent");
-                vec![0x28, AUTO_OFF_WEARING, code[0], code[1]]
-            }
+            Self::SetAutoOff(choice) => [&[0x28, AUTO_OFF_WEARING][..], &auto_off_code(*choice)].concat(),
             Self::NoiseButton => vec![0x66, NOISE_BUTTON],
             Self::SetNoiseButton(choice) => vec![0x68, NOISE_BUTTON, noise_button_code(*choice)],
             Self::Table2Functions => vec![0x06, 0x00],
@@ -243,6 +245,38 @@ pub(super) fn auto_off_choices() -> Vec<AutoOff> {
     AUTO_OFF_CODES.iter().map(|(choice, _)| *choice).collect()
 }
 
+/// The two bytes an offered automatic power off choice is sent as, in both
+/// protocols.
+pub(super) fn auto_off_code(choice: AutoOff) -> [u8; 2] {
+    let (_, code) =
+        AUTO_OFF_CODES.iter().find(|(offered, _)| *offered == choice).expect("only offered choices are sent");
+    *code
+}
+
+/// The automatic power off setting from the first byte the headset reports
+/// it with: one of the choices offered, or a timer another app set.
+pub(super) fn auto_off_from_code(code: u8) -> Option<AutoOff> {
+    let choice = AUTO_OFF_CODES.iter().find(|(_, offered)| offered[0] == code).map(|(choice, _)| *choice);
+    let timer =
+        || AUTO_OFF_TIMERS.iter().find(|(timer, _)| *timer == code).map(|&(_, minutes)| AutoOff::Minutes(minutes));
+    choice.or_else(timer)
+}
+
+/// Speak-to-Chat's options from the codes the headset reports, the same in
+/// both protocols.
+pub(super) fn chat_options(sensitivity: u8, end: u8, voice_focus: bool) -> Option<ChatOptions> {
+    let sensitivity = VoiceSensitivity::ALL.into_iter().find(|&choice| sensitivity_code(choice) == sensitivity)?;
+    let end = SpeakToChatEnd::ALL.into_iter().find(|&choice| chat_end_code(choice) == end)?;
+    Some(ChatOptions { sensitivity, end, voice_focus })
+}
+
+/// A five-band equalizer from its preset and the six steps after it: Clear
+/// Bass, then the bands.
+pub(super) fn five_band_equalizer(preset: u8, steps: [u8; 6]) -> Equalizer {
+    let [clear_bass, bands @ ..] = steps.map(eq_value);
+    Equalizer { preset: preset_from_code(preset), bands: EqBands::Five { clear_bass, bands } }
+}
+
 fn noise_payload(opcode: u8, nc: &NoiseControl) -> Vec<u8> {
     let on = u8::from(nc.mode != ListeningMode::Off);
     let ambient = u8::from(nc.mode == ListeningMode::Ambient);
@@ -255,7 +289,7 @@ fn noise_payload(opcode: u8, nc: &NoiseControl) -> Vec<u8> {
 }
 
 /// A five-band step, -10..=10, as the 0..=20 the headset uses.
-fn eq_byte(value: i8) -> u8 {
+pub(super) fn eq_byte(value: i8) -> u8 {
     // Never negative once clamped.
     (value.clamp(-10, 10) + EQ_OFFSET) as u8
 }
@@ -273,7 +307,7 @@ fn layout_code(layout: EqLayout) -> u8 {
     }
 }
 
-fn preset_code(preset: EqPreset) -> u8 {
+pub(super) fn preset_code(preset: EqPreset) -> u8 {
     match preset {
         EqPreset::Off => 0x00,
         EqPreset::Bright => 0x10,
@@ -295,7 +329,7 @@ fn preset_from_code(code: u8) -> EqPreset {
     EqPreset::ALL.into_iter().find(|preset| preset_code(*preset) == code).unwrap_or(EqPreset::Unknown(code))
 }
 
-fn sensitivity_code(sensitivity: VoiceSensitivity) -> u8 {
+pub(super) fn sensitivity_code(sensitivity: VoiceSensitivity) -> u8 {
     match sensitivity {
         VoiceSensitivity::Auto => 0x00,
         VoiceSensitivity::High => 0x01,
@@ -303,7 +337,7 @@ fn sensitivity_code(sensitivity: VoiceSensitivity) -> u8 {
     }
 }
 
-fn chat_end_code(end: SpeakToChatEnd) -> u8 {
+pub(super) fn chat_end_code(end: SpeakToChatEnd) -> u8 {
     match end {
         SpeakToChatEnd::Short => 0x00,
         SpeakToChatEnd::Standard => 0x01,
@@ -322,7 +356,7 @@ fn noise_button_code(choice: NoiseButton) -> u8 {
     }
 }
 
-fn codec_name(code: u8) -> String {
+pub(super) fn codec_name(code: u8) -> String {
     match code {
         0x01 => "SBC".into(),
         0x02 => "AAC".into(),
@@ -338,8 +372,13 @@ fn codec_name(code: u8) -> String {
 pub(super) fn parse(p: &[u8]) -> Option<Reply> {
     let battery = |i: usize| Battery { level: p[i], charging: p[i + 1] == 1 };
     match *p.first()? {
-        // The last byte is 0x00 when the second table is there.
-        0x01 => Some(Reply::Ready { v2: p.len() == 8, table2: p.len() == 8 && p[7] == 0x00 }),
+        // Older headsets answer in four bytes. Of a newer one's eight, the
+        // last is 0x00 when the second table is there.
+        0x01 => Some(if p.len() == 8 {
+            Reply::Ready { protocol: Protocol::V2, table2: p[7] == 0x00 }
+        } else {
+            Reply::Ready { protocol: Protocol::V1, table2: false }
+        }),
         0x05 if p.len() > 3 && p[1] == 0x02 => Some(Reply::Firmware(String::from_utf8_lossy(&p[3..]).into_owned())),
         0x23 | 0x25 if p.len() >= 4 => match p[1] {
             BATTERY_SINGLE => Some(Reply::Battery(battery(2))),
@@ -366,28 +405,14 @@ pub(super) fn parse(p: &[u8]) -> Option<Reply> {
         0xf7 | 0xf9 if p.len() >= 3 && p[1] == SPEAK_TO_CHAT => Some(Reply::SpeakToChat(p[2] == 0x00)),
         0xf7 | 0xf9 if p.len() == 3 && p[1] == PAUSE_WHEN_TAKEN_OFF => Some(Reply::PauseWhenTakenOff(p[2] == 0x00)),
         0xfb | 0xfd if p.len() == 4 && p[1] == SPEAK_TO_CHAT => {
-            let sensitivity = VoiceSensitivity::ALL.into_iter().find(|&s| sensitivity_code(s) == p[2])?;
-            let end = SpeakToChatEnd::ALL.into_iter().find(|&end| chat_end_code(end) == p[3])?;
-            Some(Reply::SpeakToChatOptions(ChatOptions { sensitivity, end }))
+            chat_options(p[2], p[3], false).map(Reply::SpeakToChatOptions)
         }
         0x67 | 0x69 if p.len() == 3 && p[1] == NOISE_BUTTON => {
             NoiseButton::ALL.into_iter().find(|&choice| noise_button_code(choice) == p[2]).map(Reply::NoiseButton)
         }
-        0x27 | 0x29 if p.len() >= 3 && p[1] == AUTO_OFF_WEARING => {
-            let choice = AUTO_OFF_CODES.iter().find(|(_, code)| code[0] == p[2]).map(|(choice, _)| *choice);
-            let timer = || {
-                AUTO_OFF_TIMERS.iter().find(|(code, _)| *code == p[2]).map(|&(_, minutes)| AutoOff::Minutes(minutes))
-            };
-            choice.or_else(timer).map(Reply::AutoOff)
-        }
+        0x27 | 0x29 if p.len() >= 3 && p[1] == AUTO_OFF_WEARING => auto_off_from_code(p[2]).map(Reply::AutoOff),
         0x57 | 0x59 if p.len() == 10 && p[1] == layout_code(EqLayout::FiveBands) && p[3] == 6 => {
-            Some(Reply::Equalizer(Equalizer {
-                preset: preset_from_code(p[2]),
-                bands: EqBands::Five {
-                    clear_bass: eq_value(p[4]),
-                    bands: [eq_value(p[5]), eq_value(p[6]), eq_value(p[7]), eq_value(p[8]), eq_value(p[9])],
-                },
-            }))
+            Some(Reply::Equalizer(five_band_equalizer(p[2], p[4..10].try_into().ok()?)))
         }
         0x57 | 0x59 if p.len() == 14 && p[1] == layout_code(EqLayout::TenBands) && p[3] == 10 => {
             let mut bands = [0; 10];
@@ -468,7 +493,7 @@ mod tests {
     fn parses_real_replies() {
         assert_eq!(
             parse(&[0x01, 0x00, 0x03, 0x00, 0x20, 0x16, 0x00, 0x00]),
-            Some(Reply::Ready { v2: true, table2: true })
+            Some(Reply::Ready { protocol: Protocol::V2, table2: true })
         );
         assert_eq!(parse(&[0x05, 0x02, 0x05, b'2', b'.', b'4', b'.', b'1']), Some(Reply::Firmware("2.4.1".into())));
         assert_eq!(parse(&[0x23, 0x00, 0x21, 0x00]), Some(Reply::Battery(Battery { level: 33, charging: false })));
@@ -546,13 +571,15 @@ mod tests {
     // test data.
     #[test]
     fn encodes_and_parses_speak_to_chat_options() {
-        let options = |sensitivity, end| Some(Reply::SpeakToChatOptions(ChatOptions { sensitivity, end }));
+        let options =
+            |sensitivity, end| Some(Reply::SpeakToChatOptions(ChatOptions { sensitivity, end, voice_focus: false }));
         assert_eq!(parse(&[0xfb, 0x0c, 0x00, 0x00]), options(VoiceSensitivity::Auto, SpeakToChatEnd::Short));
         assert_eq!(parse(&[0xfd, 0x0c, 0x02, 0x03]), options(VoiceSensitivity::Low, SpeakToChatEnd::Never));
         // The same opcodes carry other settings.
         assert_eq!(parse(&[0xfb, 0x03, 0x00, 0x00]), None);
         assert_eq!(Request::SpeakToChatOptions.payload(), [0xfa, 0x0c]);
-        let high_long = ChatOptions { sensitivity: VoiceSensitivity::High, end: SpeakToChatEnd::Long };
+        let high_long =
+            ChatOptions { sensitivity: VoiceSensitivity::High, end: SpeakToChatEnd::Long, voice_focus: false };
         assert_eq!(Request::SetSpeakToChatOptions(high_long).payload(), [0xfc, 0x0c, 0x01, 0x02]);
     }
 

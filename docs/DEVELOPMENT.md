@@ -7,7 +7,7 @@ Sound Connect talks to headphones over a Bluetooth serial channel (RFCOMM) using
 | Path | What it is |
 | --- | --- |
 | `crates/core` | The protocols, with no I/O. `device.rs` is the brand-neutral model apps use (`Device`, `Update`, `Setting`); `driver.rs` the `Driver` contract; `registry.rs` picks a driver by the headset's control service, and the service whose channel to open. |
-| `crates/core/src/drivers/sony` | Sony: framing, commands, per-model profiles and the ACK-based session. Tested against messages captured from a real WH-1000XM5. |
+| `crates/core/src/drivers/sony` | Sony: framing, the commands of both protocols (v2, and the older v1 of the WH-1000XM4), per-model profiles and the ACK-based session. Tested against messages captured from a real WH-1000XM5. |
 | `crates/core/src/drivers/bose` | Bose QuietComfort 35 and 35 II, over BMAP. |
 | `crates/ffi` | Swift bindings for the drivers (UniFFI), used by the Mac app. |
 | `macos/` | The native Mac app (Swift, an AppKit and SwiftUI menu bar panel, IOBluetooth). |
@@ -19,7 +19,7 @@ Sound Connect talks to headphones over a Bluetooth serial channel (RFCOMM) using
 
 ## Mac
 
-Needs Xcode and Rust ([rustup.rs](https://rustup.rs)).
+Needs Rust ([rustup.rs](https://rustup.rs)) and Apple's Command Line Tools (`xcode-select --install`). The full Xcode app also works but isn't required.
 
 ```sh
 scripts/macos.sh run       # build a debug copy of the app and open it
