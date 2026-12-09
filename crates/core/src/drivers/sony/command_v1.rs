@@ -15,6 +15,10 @@ use super::command::{
 use crate::device::{Battery, ListeningMode};
 use crate::equalizer::{EqBands, EqLayout};
 
+/// Battery "inquired types".
+const BATTERY_SINGLE: u8 = 0x00;
+const BATTERY_EARBUDS: u8 = 0x01;
+const BATTERY_CASE: u8 = 0x02;
 /// Noise control's "inquired type": noise cancelling and ambient sound
 /// together.
 const NOISE_TYPE: u8 = 0x02;
@@ -43,13 +47,15 @@ const NO_PRESET: u8 = 0xff;
 const UPSCALING: u8 = 0x02;
 
 /// The payload of a request, or `None` for those this protocol isn't used
-/// for here: earbuds, the ten-band equalizer, the NC/AMB button's setting and
-/// the connected devices.
+/// for here: the ten-band equalizer, the NC/AMB button's setting and the
+/// connected devices.
 pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
     let payload = match request {
         Request::Init => vec![0x00, 0x00],
         Request::FirmwareVersion => vec![0x04, 0x02],
-        Request::Battery => vec![0x10, 0x00],
+        Request::Battery => vec![0x10, BATTERY_SINGLE],
+        Request::EarbudBattery(_) => vec![0x10, BATTERY_EARBUDS],
+        Request::CaseBattery => vec![0x10, BATTERY_CASE],
         Request::Codec => vec![0x18, 0x00],
         Request::NoiseControl => vec![0x66, NOISE_TYPE],
         Request::SetNoiseControl(nc) => noise_payload(nc),
@@ -73,9 +79,7 @@ pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
         Request::AutoOff => vec![0xf6, AUTO_OFF],
         Request::SetAutoOff(choice) => [&[0xf8, AUTO_OFF, 0x01][..], &auto_off_code(*choice)].concat(),
         Request::PowerOff => vec![0x22, 0x00, 0x01],
-        Request::EarbudBattery
-        | Request::CaseBattery
-        | Request::Equalizer(EqLayout::TenBands)
+        Request::Equalizer(EqLayout::TenBands)
         | Request::SetEqualizerPreset(EqLayout::TenBands, _)
         | Request::SetEqualizerBands(EqBands::Ten(_))
         | Request::NoiseButton
@@ -123,12 +127,17 @@ fn chat_options_payload(options: &ChatOptions) -> Vec<u8> {
 /// Parses a reply or notification payload. Returns `None` for messages this
 /// app doesn't use.
 pub(super) fn parse(p: &[u8]) -> Option<Reply> {
+    let battery = |i: usize| Battery { level: p[i], charging: p[i + 1] == 0x01 };
     match *p.first()? {
         // Its protocol version follows, which nothing here needs.
         0x01 => Some(Reply::Ready { protocol: Protocol::V1, table2: false }),
         0x05 if p.len() > 3 && p[1] == 0x02 => Some(Reply::Firmware(String::from_utf8_lossy(&p[3..]).into_owned())),
-        0x11 | 0x13 if p.len() == 4 && p[1] == 0x00 => {
-            Some(Reply::Battery(Battery { level: p[2], charging: p[3] == 0x01 }))
+        0x11 | 0x13 if p.len() == 4 && p[1] == BATTERY_SINGLE => Some(Reply::Battery(battery(2))),
+        0x11 | 0x13 if p.len() == 4 && p[1] == BATTERY_CASE => Some(Reply::CaseBattery(battery(2))),
+        // An earbud that isn't reporting, e.g. while in its case, says 0.
+        0x11 | 0x13 if p.len() == 6 && p[1] == BATTERY_EARBUDS => {
+            let earbud = |i: usize| (p[i] != 0).then(|| battery(i));
+            Some(Reply::EarbudBattery { left: earbud(2), right: earbud(4) })
         }
         0x19 | 0x1b if p.len() == 3 && p[1] == 0x00 => Some(Reply::Codec(codec_name(p[2]))),
         0x67 | 0x69 if p.len() == 8 && p[1] == NOISE_TYPE => noise_control(p).map(Reply::NoiseControl),
@@ -176,6 +185,7 @@ fn noise_control(p: &[u8]) -> Option<NoiseControl> {
 mod tests {
     use super::*;
     use crate::device::{AutoOff, SpeakToChatEnd, VoiceSensitivity};
+    use crate::drivers::sony::command::EarbudBattery;
     use crate::equalizer::{EqPreset, Equalizer};
 
     fn noise(mode: ListeningMode, focus_on_voice: bool, ambient_level: u8) -> NoiseControl {
@@ -204,7 +214,6 @@ mod tests {
 
     #[test]
     fn has_no_messages_for_what_it_isnt_used_for() {
-        assert_eq!(payload(&Request::EarbudBattery), None);
         assert_eq!(payload(&Request::Equalizer(EqLayout::TenBands)), None);
         assert_eq!(payload(&Request::NoiseButton), None);
         assert_eq!(payload(&Request::PlayFrom(*b"AA:BB:CC:DD:EE:FF")), None);
@@ -269,8 +278,25 @@ mod tests {
         // Gadgetbridge's test notification.
         assert_eq!(parse(&[0x1b, 0x00, 0x01]), Some(Reply::Codec("SBC".into())));
         assert_eq!(parse(&[0x19, 0x00, 0x10]), Some(Reply::Codec("LDAC".into())));
-        // Earbuds' batteries aren't read in this protocol here.
-        assert_eq!(parse(&[0x11, 0x01, 80, 0, 75, 0]), None);
+    }
+
+    // Layouts per Gadgetbridge, which reads the WF-1000XM3 and WF-SP800N's
+    // batteries this way.
+    #[test]
+    fn reads_earbud_and_case_batteries() {
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual)), [0x10, 0x01]);
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual2)), [0x10, 0x01]);
+        assert_eq!(sent(Request::CaseBattery), [0x10, 0x02]);
+        let level = |level, charging| Some(Battery { level, charging });
+        assert_eq!(
+            parse(&[0x11, 0x01, 80, 0x00, 75, 0x01]),
+            Some(Reply::EarbudBattery { left: level(80, false), right: level(75, true) })
+        );
+        assert_eq!(
+            parse(&[0x13, 0x01, 0, 0x00, 60, 0x00]),
+            Some(Reply::EarbudBattery { left: None, right: level(60, false) })
+        );
+        assert_eq!(parse(&[0x13, 0x02, 45, 0x01]), Some(Reply::CaseBattery(Battery { level: 45, charging: true })));
     }
 
     // Unlike the newer protocol's, these switches aren't inverted.
@@ -311,8 +337,9 @@ mod tests {
         assert_eq!(sent(Request::SetAutoOff(AutoOff::Never)), [0xf8, 0x04, 0x01, 0x11, 0x00]);
         assert_eq!(parse(&[0xf7, 0x04, 0x01, 0x10, 0x00]), Some(Reply::AutoOff(AutoOff::WhenTakenOff)));
         assert_eq!(parse(&[0xf9, 0x04, 0x01, 0x11, 0x00]), Some(Reply::AutoOff(AutoOff::Never)));
-        // A timer another app set.
+        // A timer, which headsets without a wear sensor offer (WH-1000XM3).
         assert_eq!(parse(&[0xf7, 0x04, 0x01, 0x02, 0x02]), Some(Reply::AutoOff(AutoOff::Minutes(60))));
+        assert_eq!(sent(Request::SetAutoOff(AutoOff::Minutes(30))), [0xf8, 0x04, 0x01, 0x01, 0x01]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Sony headphones, over the control protocol of their phone app: v2 for the
-//! WH-1000XM5 and newer, the older v1 for the WH-1000XM4.
+//! WH-1000XM5 and newer, the older v1 for models before it, like the
+//! WH-1000XM4.
 
 mod command;
 mod command_v1;
@@ -25,8 +26,8 @@ pub const SERVICE_V1: &str = "96CC203E-5068-46AD-B32D-E316F5E069BA";
 /// service it offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
-    /// Older headsets, on [`SERVICE_V1`]. Only the models with a profile for
-    /// it are supported.
+    /// Older headsets, on [`SERVICE_V1`]. Only the models with a profile are
+    /// supported.
     V1,
     /// The WH-1000XM5 and newer, on [`SERVICE`].
     V2,
@@ -153,7 +154,8 @@ impl Driver for SonyDriver {
 
     fn start(&mut self, now: Instant) -> Output {
         let device = Update::Device(self.device.clone());
-        if self.protocol == Protocol::V1 && self.profile.protocol != Protocol::V1 {
+        // An unknown older headset may not have what the newer ones do.
+        if self.protocol == Protocol::V1 && self.profile.model.is_empty() {
             return Output { writes: Vec::new(), updates: vec![device, older_protocol()] };
         }
         let writes = self.request_all(self.profile.initial_requests(), now);
@@ -363,7 +365,7 @@ mod tests {
     #[test]
     fn reports_older_headsets_without_a_profile_as_unsupported() {
         let now = Instant::now();
-        let mut driver = SonyDriver::new("WH-1000XM3", Protocol::V1);
+        let mut driver = SonyDriver::new("MDR-1000X", Protocol::V1);
         let output = driver.start(now);
         assert!(output.writes.is_empty());
         assert!(matches!(&output.updates[..], [Update::Device(_), Update::Unsupported(_)]));
@@ -408,6 +410,38 @@ mod tests {
         assert_eq!(output.updates[..2], [Update::Mode(ListeningMode::WindReduction), Update::AmbientLevel(8)]);
         let frames = driver.set(Setting::Mode(ListeningMode::Ambient), now);
         assert_eq!(frames, [Message::command(1, vec![0x68, 0x02, 0x11, 0x02, 0x00, 0x01, 0x00, 8]).encode()]);
+    }
+
+    #[test]
+    fn reads_older_earbuds_and_sets_older_timers() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WF-1000XM3", Protocol::V1);
+        let output = driver.start(now);
+        assert!(matches!(&output.updates[..], [Update::Device(device)] if device.model == "WF-1000XM3"));
+        let output = headset_says(&mut driver, &[0x11, 0x01, 0x50, 0x00, 0x4b, 0x01], now);
+        let level = |level, charging| Some(Battery { level, charging });
+        assert_eq!(output.updates, [Update::Earbuds { left: level(80, false), right: level(75, true) }]);
+        let output = headset_says(&mut driver, &[0x13, 0x02, 0x28, 0x00], now);
+        assert_eq!(output.updates, [Update::CaseBattery(Battery { level: 40, charging: false })]);
+
+        let mut driver = SonyDriver::new("WH-1000XM3", Protocol::V1);
+        assert_eq!(
+            driver.set(Setting::AutoOff(AutoOff::Minutes(180)), now),
+            [Message::command(0, vec![0xf8, 0x04, 0x01, 0x03, 0x03]).encode()]
+        );
+        assert!(driver.set(Setting::AutoOff(AutoOff::WhenTakenOff), now).is_empty());
+        // Gadgetbridge doesn't turn it off from the phone.
+        assert!(driver.set(Setting::PowerOff, now).is_empty());
+    }
+
+    #[test]
+    fn has_nothing_to_switch_on_open_earbuds() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("LinkBuds", Protocol::V2);
+        assert!(driver.device().modes.is_empty());
+        // Even if it reported a noise-control state, there'd be no mode to pick.
+        headset_says(&mut driver, &[0x67, 0x17, 0x01, 0x01, 0x01, 0x00, 0x14], now);
+        assert!(driver.set(Setting::Mode(ListeningMode::Off), now).is_empty());
     }
 
     #[test]

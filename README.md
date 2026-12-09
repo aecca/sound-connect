@@ -106,19 +106,26 @@ On Linux, `sound-connect status` shows the mode and battery level, and `sound-co
 - **WH-1000XM5**
 - **WH-1000XM6**
 - **WH-1000XM4**
+- **WH-1000XM3**
+- **WH-1000XM2**
 - **WH-CH720N**
 - **ULT WEAR** (WH-ULT900N)
 - **WF-1000XM6**
 - **WF-1000XM5**
 - **WF-1000XM4**
+- **WF-1000XM3**
+- **WF-SP800N**
 - **LinkBuds S**
+- **LinkBuds**
+- **WF-C710N**, **WF-C700N**, **WF-C510** and **WF-C500**
+- **WI-SP600N** and **WI-C100**
 
 **Bose**
 
 - **QuietComfort 35**
 - **QuietComfort 35 II**
 
-Sound Connect shows only the settings your model has. Older Sony models, such as the WH-1000XM3, aren't supported yet.
+Sound Connect shows only the settings your model has.
 
 ## Something Not Working?
 

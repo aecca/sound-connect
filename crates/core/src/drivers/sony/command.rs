@@ -37,6 +37,16 @@ pub(super) enum DeviceList {
     WithClass,
 }
 
+/// The battery type earbuds report their left and right levels under. The
+/// older protocol has one for all earbuds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EarbudBattery {
+    /// 0x09, like the WF-1000XM5.
+    Dual,
+    /// 0x01, like the WF-C700N (Gadgetbridge's `BatteryDual2`).
+    Dual2,
+}
+
 /// Speak-to-Chat's options travel together, like the noise-control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ChatOptions {
@@ -64,7 +74,7 @@ pub(super) enum Request {
     /// Battery of a single-battery headset.
     Battery,
     /// Left and right earbud batteries.
-    EarbudBattery,
+    EarbudBattery(EarbudBattery),
     /// Earbuds' charging case battery.
     CaseBattery,
     Codec,
@@ -84,7 +94,7 @@ pub(super) enum Request {
     PauseWhenTakenOff,
     SetPauseWhenTakenOff(bool),
     AutoOff,
-    /// One of [`auto_off_choices`].
+    /// One of [`auto_off_choices`] or [`auto_off_timers`].
     SetAutoOff(AutoOff),
     NoiseButton,
     SetNoiseButton(NoiseButton),
@@ -144,9 +154,13 @@ const PAUSE_WHEN_TAKEN_OFF: u8 = 0x01;
 const AUTO_OFF_WEARING: u8 = 0x05;
 /// Its choices, as Sony's app offers them, and the two bytes each is sent as.
 const AUTO_OFF_CODES: [(AutoOff, [u8; 2]); 2] = [(AutoOff::WhenTakenOff, [0x10, 0x00]), (AutoOff::Never, [0x11, 0x00])];
-/// Timers the same setting can also hold, set by other apps: minutes, by
-/// the first byte. Older headsets have all but the last.
+/// Timers the same setting can also hold: minutes, by the first byte. Older
+/// headsets have all but the last.
 const AUTO_OFF_TIMERS: [(u8, u16); 5] = [(0x00, 5), (0x01, 30), (0x02, 60), (0x03, 180), (0x04, 15)];
+/// The timers Sony's app offers on older headsets that can't tell when
+/// they're worn, like the WH-1000XM3, per Gadgetbridge. Each is sent as its
+/// code twice.
+const OFFERED_TIMERS: [u16; 4] = [5, 30, 60, 180];
 /// What the NC/AMB button switches between, among the noise-control settings.
 const NOISE_BUTTON: u8 = 0x30;
 /// Five-band equalizer values are sent offset by 10, so -10..=10 becomes 0..=20.
@@ -157,8 +171,7 @@ const POWER_OFF: u8 = 0x03;
 /// Battery "inquired types".
 const BATTERY_SINGLE: u8 = 0x00;
 const BATTERY_EARBUDS: u8 = 0x09;
-/// Older earbuds (e.g. WF-C700N) report left/right under this type instead.
-const BATTERY_EARBUDS_ALT: u8 = 0x01;
+const BATTERY_EARBUDS_DUAL2: u8 = 0x01;
 const BATTERY_CASE: u8 = 0x0a;
 
 /// Second-table functions for listing the devices a headset is paired with.
@@ -182,7 +195,8 @@ impl Request {
             Self::Init => vec![0x00, 0x00],
             Self::FirmwareVersion => vec![0x04, 0x02],
             Self::Battery => vec![0x22, BATTERY_SINGLE],
-            Self::EarbudBattery => vec![0x22, BATTERY_EARBUDS],
+            Self::EarbudBattery(EarbudBattery::Dual) => vec![0x22, BATTERY_EARBUDS],
+            Self::EarbudBattery(EarbudBattery::Dual2) => vec![0x22, BATTERY_EARBUDS_DUAL2],
             Self::CaseBattery => vec![0x22, BATTERY_CASE],
             Self::Codec => vec![0x12, 0x02],
             Self::NoiseControl => vec![0x66, NOISE_TYPE],
@@ -245,9 +259,20 @@ pub(super) fn auto_off_choices() -> Vec<AutoOff> {
     AUTO_OFF_CODES.iter().map(|(choice, _)| *choice).collect()
 }
 
+/// The automatic power off choices of older headsets that can't tell when
+/// they're worn: timers, or never.
+pub(super) fn auto_off_timers() -> Vec<AutoOff> {
+    OFFERED_TIMERS.into_iter().map(AutoOff::Minutes).chain([AutoOff::Never]).collect()
+}
+
 /// The two bytes an offered automatic power off choice is sent as, in both
 /// protocols.
 pub(super) fn auto_off_code(choice: AutoOff) -> [u8; 2] {
+    if let AutoOff::Minutes(minutes) = choice {
+        let (code, _) =
+            AUTO_OFF_TIMERS.iter().find(|(_, timer)| *timer == minutes).expect("only offered timers are sent");
+        return [*code; 2];
+    }
     let (_, code) =
         AUTO_OFF_CODES.iter().find(|(offered, _)| *offered == choice).expect("only offered choices are sent");
     *code
@@ -383,7 +408,7 @@ pub(super) fn parse(p: &[u8]) -> Option<Reply> {
         0x23 | 0x25 if p.len() >= 4 => match p[1] {
             BATTERY_SINGLE => Some(Reply::Battery(battery(2))),
             BATTERY_CASE => Some(Reply::CaseBattery(battery(2))),
-            BATTERY_EARBUDS | BATTERY_EARBUDS_ALT if p.len() >= 6 => {
+            BATTERY_EARBUDS | BATTERY_EARBUDS_DUAL2 if p.len() >= 6 => {
                 let earbud = |i: usize| (p[i] != 0).then(|| battery(i));
                 Some(Reply::EarbudBattery { left: earbud(2), right: earbud(4) })
             }
@@ -552,8 +577,11 @@ mod tests {
         );
         assert_eq!(parse(&[0x25, 0x09, 0, 0, 60, 0]), Some(Reply::EarbudBattery { left: None, right: level(60) }));
         assert_eq!(parse(&[0x23, 0x0a, 40, 1]), Some(Reply::CaseBattery(Battery { level: 40, charging: true })));
-        assert_eq!(Request::EarbudBattery.payload(), [0x22, 0x09]);
+        assert_eq!(Request::EarbudBattery(EarbudBattery::Dual).payload(), [0x22, 0x09]);
         assert_eq!(Request::CaseBattery.payload(), [0x22, 0x0a]);
+        // The WF-C series' type.
+        assert_eq!(Request::EarbudBattery(EarbudBattery::Dual2).payload(), [0x22, 0x01]);
+        assert_eq!(parse(&[0x25, 0x01, 55, 0, 0, 0]), Some(Reply::EarbudBattery { left: level(55), right: None }));
     }
 
     #[test]
@@ -605,6 +633,14 @@ mod tests {
         assert_eq!(Request::SetAutoOff(AutoOff::WhenTakenOff).payload(), [0x28, 0x05, 0x10, 0x00]);
         assert_eq!(Request::SetAutoOff(AutoOff::Never).payload(), [0x28, 0x05, 0x11, 0x00]);
         assert_eq!(auto_off_choices(), [AutoOff::WhenTakenOff, AutoOff::Never]);
+    }
+
+    // Gadgetbridge's codes for the timers.
+    #[test]
+    fn sends_each_timer_as_its_code_twice() {
+        let codes: Vec<_> = auto_off_timers().into_iter().map(auto_off_code).collect();
+        assert_eq!(codes, [[0x00, 0x00], [0x01, 0x01], [0x02, 0x02], [0x03, 0x03], [0x11, 0x00]]);
+        assert_eq!(auto_off_timers().last(), Some(&AutoOff::Never));
     }
 
     // Layout per SonyHeadphonesClient, whose users run it on WH-1000XM5 and XM6;
