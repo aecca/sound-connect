@@ -70,6 +70,8 @@ impl Palette {
 pub struct Panel {
     headset: Entity<Headset>,
     ambient_level: Entity<SliderState>,
+    /// Asking whether to turn the headphones off, after the first click.
+    confirming_power_off: bool,
     was_active: bool,
     /// Stays open when it loses focus (development aid).
     pinned: bool,
@@ -78,8 +80,8 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(headset: Entity<Headset>, pinned: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let level = f32::from(headset.read(cx).ambient_level.unwrap_or(20));
-        let ambient_level = cx.new(|_| SliderState::new().min(1.).max(20.).step(1.).default_value(level));
+        let slider = ambient_slider(headset.read(cx));
+        let ambient_level = cx.new(|_| slider);
 
         let subscriptions = vec![
             // Close like a menu when the user clicks anywhere else.
@@ -99,22 +101,38 @@ impl Panel {
             }),
             // Follow changes made on the headset itself, e.g. its NC button.
             cx.observe_in(&headset, window, |this, headset, window, cx| {
-                if let Some(level) = headset.read(cx).ambient_level.map(f32::from)
-                    && this.ambient_level.read(cx).value().start() != level
-                {
+                let (headset, slider) = (headset.read(cx), this.ambient_level.read(cx));
+                let level = headset.ambient_level.map(f32::from).filter(|&level| slider.value().start() != level);
+                // Another model, with other levels.
+                let levels_changed = (slider.min_value(), slider.max_value()) != ambient_levels(headset);
+                let rebuilt = levels_changed.then(|| ambient_slider(headset));
+                if headset.device.is_none() {
+                    this.confirming_power_off = false;
+                }
+                if let Some(rebuilt) = rebuilt {
+                    this.ambient_level.update(cx, |state, _| *state = rebuilt);
+                } else if let Some(level) = level {
                     this.ambient_level.update(cx, |slider, cx| slider.set_value(level, window, cx));
                 }
                 cx.notify();
             }),
-            cx.subscribe_in(&ambient_level, window, |this, _, event: &SliderEvent, _, cx| {
+            cx.subscribe_in(&ambient_level, window, |this, slider, event: &SliderEvent, _, cx| {
                 let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-                // The slider moves in whole steps from 1 to 20.
-                let level = value.start().round().clamp(1., 20.) as u8;
+                // The slider moves in whole steps.
+                let (min, max) = (slider.read(cx).min_value(), slider.read(cx).max_value());
+                let level = value.start().round().clamp(min, max) as u8;
                 this.headset.update(cx, |headset, cx| headset.change(Setting::AmbientLevel(level), cx));
             }),
         ];
 
-        Self { headset, ambient_level, was_active: false, pinned, _subscriptions: subscriptions }
+        Self {
+            headset,
+            ambient_level,
+            confirming_power_off: false,
+            was_active: false,
+            pinned,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn header(&self, p: Palette, cx: &App) -> impl IntoElement {
@@ -253,6 +271,63 @@ impl Panel {
             p,
             |on, cx| settings::change(cx, |settings| settings.low_battery_alerts = on),
         )
+    }
+
+    fn mode_pop_up(p: Palette, cx: &App) -> impl IntoElement {
+        toggle_row(
+            "mode-pop-up",
+            "Mode Change Pop-up",
+            Some("Shows the new mode when you change it with your headphones' button or a shortcut"),
+            cx.global::<Settings>().mode_pop_up,
+            false,
+            p,
+            |on, cx| settings::change(cx, |settings| settings.mode_pop_up = on),
+        )
+    }
+
+    /// Turns the headphones off, after asking.
+    fn power_off(&self, device: &Device, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !device.power_off {
+            return None;
+        }
+        let panel = cx.entity();
+        let confirm = move |confirming| {
+            let panel = panel.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                panel.update(cx, |this, cx| {
+                    this.confirming_power_off = confirming;
+                    cx.notify();
+                });
+            }
+        };
+        let row = if self.confirming_power_off {
+            let headset = self.headset.clone();
+            let turn_off = confirm(false);
+            let turn_off = move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                turn_off(event, window, cx);
+                headset.update(cx, |headset, cx| headset.change(Setting::PowerOff, cx));
+            };
+            v_flex()
+                .gap_1p5()
+                .child("Turn off your headphones?")
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("power-off-cancel").label("Cancel").small().flex_1().on_click(confirm(false)),
+                        )
+                        .child(Button::new("power-off-confirm").label("Turn Off").small().flex_1().on_click(turn_off)),
+                )
+                .into_any_element()
+        } else {
+            Button::new("power-off")
+                .label("Turn Off Headphones…")
+                .small()
+                .w_full()
+                .on_click(confirm(true))
+                .into_any_element()
+        };
+        Some(div().px_2().py_1().text_color(p.label).child(row).into_any_element())
     }
 
     /// The on/off features, with Speak-to-Chat's options right under it.
@@ -529,7 +604,8 @@ impl Panel {
             .child(div().text_size(px(11.)).text_color(p.secondary).child(body.to_owned()))
     }
 
-    fn controls(&self, device: &Device, p: Palette, cx: &App) -> AnyElement {
+    fn controls(&self, device: &Device, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let power_off = self.power_off(device, p, cx);
         v_flex()
             .id("controls")
             .flex_1()
@@ -546,8 +622,10 @@ impl Panel {
             .when_some(self.noise_optimizer(device, p, cx), |this, optimizer| this.child(separator(p)).child(optimizer))
             .when_some(self.play_from(p, cx), |this, play_from| this.child(separator(p)).child(play_from))
             .when_some(self.devices(p, cx), |this, devices| this.child(separator(p)).child(devices))
+            .when_some(power_off, |this, power_off| this.child(separator(p)).child(power_off))
             .child(separator(p))
             .child(Self::low_battery_alerts(p, cx))
+            .child(Self::mode_pop_up(p, cx))
             .into_any_element()
     }
 }
@@ -660,6 +738,18 @@ fn choice_buttons<T: Copy + PartialEq + 'static>(
                 on_choose(choice, cx);
             }
         })
+}
+
+/// The ambient sound levels the headset offers: 1 to 20 on most Sony models.
+fn ambient_levels(headset: &Headset) -> (f32, f32) {
+    let ambient = headset.device.as_ref().and_then(|device| device.ambient.as_ref());
+    ambient.map_or((1., 20.), |ambient| (f32::from(*ambient.levels.start()), f32::from(*ambient.levels.end())))
+}
+
+fn ambient_slider(headset: &Headset) -> SliderState {
+    let (min, max) = ambient_levels(headset);
+    let level = headset.ambient_level.map_or(max, f32::from);
+    SliderState::new().min(min).max(max).step(1.).default_value(level)
 }
 
 /// Touch functions short enough to sit side by side.

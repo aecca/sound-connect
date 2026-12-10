@@ -72,6 +72,11 @@ fn open_unclicked(headset: &Entity<Headset>, pinned: bool, cx: &mut App) {
     }
 }
 
+/// Whether the panel is open.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<PanelWindow>().is_some_and(|state| state.handle.is_some())
+}
+
 /// Closes the panel. Called when it loses focus.
 pub fn dismiss(window: &mut Window, cx: &mut App) {
     let state = cx.global_mut::<PanelWindow>();

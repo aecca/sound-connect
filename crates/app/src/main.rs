@@ -8,6 +8,8 @@ mod equalizer;
 mod headset;
 mod icon;
 mod microphone;
+mod mode_pop_up;
+mod notification;
 mod panel;
 mod settings;
 mod status;
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
         tray::install(headset.clone(), cx);
         calls::start(headset.clone(), cx);
         battery_alerts::start(headset.clone(), cx);
+        mode_pop_up::start(headset.clone(), cx);
         if let Some(instance) = instance {
             control::serve(instance, headset.clone(), cx);
         }

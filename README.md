@@ -21,11 +21,11 @@
 - **Hear yourself on calls**: Switches to Ambient Sound on its own when a call starts, and back when it ends
 - **Shape your sound**: Pick an equalizer preset or make your own, turn on DSEE Extreme to bring back detail in compressed music, and choose sound quality over a steadier connection
 - **Battery at a glance**: See each earbud and the case, get a notification when it runs low, and on a Mac, see it next to the menu bar icon
-- **Smart settings**: Speak-to-Chat and how readily it notices you, voice prompts, pausing music when you take your headphones off, and when they turn off on their own. On a Mac, you can also turn them off from the menu
+- **Smart settings**: Speak-to-Chat and how readily it notices you, voice prompts, pausing music when you take your headphones off, and when they turn off on their own. You can also turn them off from Sound Connect
 - **Buttons your way**: Choose what the noise control button switches between, what each earbud does when you touch it, what a double or triple tap opens, or have the Bose Action button change noise cancelling. Turn off the touch controls when you don't need them
 - **Switch devices**: When your Sony headphones are connected to your phone and your computer at once, choose which one you hear. On a Bose QuietComfort 35, see every device it's paired with and connect or disconnect each one
 - **One-click connect**: Connect your headphones when they're paired but not connected
-- **See every change**: On a Mac, a pop-up shows the new mode when you change it with the button on your headphones or a shortcut
+- **See every change**: A pop-up on a Mac, or a notification on Linux, shows the new mode when you change it with the button on your headphones or a shortcut
 - **Shortcuts and scripts**: Switch modes with a keyboard shortcut in any app, from Shortcuts, Raycast or Alfred, or show your headphones in Waybar
 
 <p align="center">

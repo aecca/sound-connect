@@ -15,11 +15,14 @@ pub struct Settings {
     pub ambient_during_calls: bool,
     /// Show a notification when the battery runs low.
     pub low_battery_alerts: bool,
+    /// Show the new mode when it changes with the headphones' button or a
+    /// shortcut.
+    pub mode_pop_up: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { ambient_during_calls: false, low_battery_alerts: true }
+        Self { ambient_during_calls: false, low_battery_alerts: true, mode_pop_up: true }
     }
 }
 
@@ -76,12 +79,12 @@ mod tests {
 
     #[test]
     fn reads_what_it_writes_and_tolerates_missing_or_unknown_keys() {
-        let settings = Settings { ambient_during_calls: true, low_battery_alerts: false };
+        let settings = Settings { ambient_during_calls: true, low_battery_alerts: false, mode_pop_up: false };
         let text = serde_json::to_string(&settings).unwrap();
-        assert_eq!(text, r#"{"ambient-during-calls":true,"low-battery-alerts":false}"#);
+        assert_eq!(text, r#"{"ambient-during-calls":true,"low-battery-alerts":false,"mode-pop-up":false}"#);
         assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
         assert_eq!(serde_json::from_str::<Settings>(r#"{"from-a-newer-version":1}"#).unwrap(), Settings::default());
         let older = serde_json::from_str::<Settings>(r#"{"ambient-during-calls":true}"#).unwrap();
-        assert!(older.low_battery_alerts);
+        assert!(older.low_battery_alerts && older.mode_pop_up);
     }
 }
