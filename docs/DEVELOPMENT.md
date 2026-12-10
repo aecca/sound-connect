@@ -8,7 +8,7 @@ Sound Connect talks to headphones over a Bluetooth serial channel (RFCOMM) using
 | --- | --- |
 | `crates/core` | The protocols, with no I/O. `device.rs` is the brand-neutral model apps use (`Device`, `Update`, `Setting`); `driver.rs` the `Driver` contract; `registry.rs` picks a driver by the headset's control service, and the service whose channel to open. |
 | `crates/core/src/drivers/sony` | Sony: framing, the commands of both protocols (v2, and the older v1 of the WH-1000XM4 and earlier models), per-model profiles and the ACK-based session. Tested against messages captured from a real WH-1000XM5. |
-| `crates/core/src/drivers/bose` | Bose QuietComfort 35 and 35 II, over BMAP. |
+| `crates/core/src/drivers/bose` | Bose QuietComfort 35 and 35 II, Noise Cancelling Headphones 700, QuietComfort 45, QuietComfort Headphones and QuietComfort Earbuds, over BMAP. |
 | `crates/ffi` | Swift bindings for the drivers (UniFFI), used by the Mac app. |
 | `macos/` | The native Mac app (Swift, an AppKit and SwiftUI menu bar panel, IOBluetooth). |
 | `crates/bluetooth` | Bluetooth link for the Rust app: BlueZ on Linux, IOBluetooth on macOS. |
@@ -77,4 +77,4 @@ Installed apps find the new version on their own. Once a day they ask where GitH
 
 ## Where the protocols come from
 
-Sony's byte layouts come from [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge), [Sony Device Center](https://github.com/marconvcm/sony-device-center) and [SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient), whose captured messages several tests use; Bose's from [bosectl](https://github.com/alabalag1/bosectl) and [based-connect](https://github.com/Denton-L/based-connect). They're checked against real headphones where possible, and comments in `crates/core` say which layouts haven't been tried on hardware yet.
+Sony's byte layouts come from [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge), [Sony Device Center](https://github.com/marconvcm/sony-device-center) and [SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient), whose captured messages several tests use; Bose's from [bosectl](https://github.com/aaronsb/bosectl) and [based-connect](https://github.com/Denton-L/based-connect). They're checked against real headphones where possible, and comments in `crates/core` say which layouts haven't been tried on hardware yet.

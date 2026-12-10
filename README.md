@@ -124,6 +124,12 @@ On Linux, `sound-connect status` shows the mode and battery level, and `sound-co
 
 - **QuietComfort 35**
 - **QuietComfort 35 II**
+- **Noise Cancelling Headphones 700**
+- **QuietComfort 45**
+- **QuietComfort Headphones**
+- **QuietComfort Earbuds**
+
+The QuietComfort Ultra models aren't supported yet.
 
 Sound Connect shows only the settings your model has.
 
@@ -134,7 +140,7 @@ Sound Connect shows only the settings your model has.
 - **It keeps saying "Looking for your headphones".** Make sure they're on and connected to this computer in its Bluetooth settings. If they are, turn them off and on again.
 - **On a Mac, it never finds them.** Check that Sound Connect is allowed in System Settings › Privacy & Security › Bluetooth.
 - **On Linux, Bluetooth is off.** Turn it on with `sudo systemctl enable --now bluetooth`.
-- **I don't see Ambient Sound During Calls.** It needs headphones with Ambient Sound, which the Bose QuietComfort 35 doesn't have. It also needs macOS 14.2 or later on a Mac, and on Linux, PipeWire playing the sound, as on Omarchy, Ubuntu since 22.10 and most other current systems.
+- **I don't see Ambient Sound During Calls.** It needs headphones with Ambient Sound or Aware mode, which the Bose QuietComfort 35 doesn't have. It also needs macOS 14.2 or later on a Mac, and on Linux, PipeWire playing the sound, as on Omarchy, Ubuntu since 22.10 and most other current systems.
 
 Still stuck? [Open an issue](https://github.com/aecca/sound-connect/issues) and include your headphones model and computer.
 
@@ -163,4 +169,4 @@ Sound Connect is an independent project. It isn't made, endorsed or supported by
 
 ## Thanks
 
-Sound Connect builds on the work of open-source projects that figured out how these headphones communicate, especially [Gadgetbridge](https://gadgetbridge.org), [SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient), [Sony Device Center](https://github.com/marconvcm/sony-device-center) and [acouplet](https://github.com/baglayan/acouplet) for Sony, and [bosectl](https://github.com/alabalag1/bosectl) and [based-connect](https://github.com/Denton-L/based-connect) for Bose.
+Sound Connect builds on the work of open-source projects that figured out how these headphones communicate, especially [Gadgetbridge](https://gadgetbridge.org), [SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient), [Sony Device Center](https://github.com/marconvcm/sony-device-center) and [acouplet](https://github.com/baglayan/acouplet) for Sony, and [bosectl](https://github.com/aaronsb/bosectl) and [based-connect](https://github.com/Denton-L/based-connect) for Bose.
