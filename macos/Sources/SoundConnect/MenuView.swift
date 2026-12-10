@@ -217,8 +217,60 @@ struct MenuView: View {
                 }
             }
         }
+        touchSettings(device)
+        if device.noiseOptimizer {
+            ActionRow(
+                symbol: "ear", title: model.optimizingNoiseCancelling ? "Optimizing…" : "Optimize Noise Cancelling"
+            ) {
+                model.change(.optimizeNoiseCancelling)
+            }
+            .disabled(model.optimizingNoiseCancelling)
+            .help("Tunes noise cancelling to how you wear them. Put them on first; it takes a few seconds.")
+        }
         if device.powerOff {
             ActionRow(symbol: "power", title: "Turn Off Headphones…", action: actions.powerOff)
+        }
+    }
+
+    /// What each earbud does when touched, and what tapping two or three
+    /// times opens. Each shows once the headset has reported it.
+    @ViewBuilder
+    private func touchSettings(_ device: Device) -> some View {
+        if !device.touchFunctions.isEmpty {
+            if let left = model.leftTouch { touchRow(device, .left, current: left) }
+            if let right = model.rightTouch { touchRow(device, .right, current: right) }
+        }
+        if !device.quickAccess.isEmpty {
+            if let double = model.doubleTap { quickAccessRow(device, .double, current: double) }
+            if let triple = model.tripleTap { quickAccessRow(device, .triple, current: triple) }
+        }
+    }
+
+    private func touchRow(_ device: Device, _ earbud: Earbud, current: TouchFunction) -> some View {
+        ChoiceRow(
+            symbol: earbud == .left ? "hand.point.left" : "hand.point.right",
+            title: earbud == .left ? "Left Earbud" : "Right Earbud",
+            value: touchFunctionName(function: current), options: options
+        ) {
+            ForEach(device.touchFunctions, id: \.self) { choice in
+                ChoiceOption(title: touchFunctionName(function: choice), isSelected: choice == current) {
+                    model.change(.touchFunction(earbud: earbud, function: choice))
+                }
+            }
+        }
+    }
+
+    private func quickAccessRow(_ device: Device, _ tap: Tap, current: QuickAccess) -> some View {
+        ChoiceRow(
+            symbol: tap == .double ? "2.circle" : "3.circle",
+            title: tap == .double ? "Quick Access: Double Tap" : "Quick Access: Triple Tap",
+            value: quickAccessName(choice: current), options: options
+        ) {
+            ForEach(device.quickAccess, id: \.self) { choice in
+                ChoiceOption(title: quickAccessName(choice: choice), isSelected: choice == current) {
+                    model.change(.quickAccess(tap: tap, choice: choice))
+                }
+            }
         }
     }
 
@@ -228,6 +280,9 @@ struct MenuView: View {
             || (!device.autoOff.isEmpty && model.autoOff != nil)
             || (!device.noiseButton.isEmpty && model.noiseButton != nil)
             || model.connectedDevices.count > 1
+            || (!device.touchFunctions.isEmpty && model.leftTouch != nil)
+            || (!device.quickAccess.isEmpty && model.doubleTap != nil)
+            || device.noiseOptimizer
             || device.powerOff
     }
 
@@ -277,6 +332,8 @@ struct MenuView: View {
         case .voicePrompts: "speaker.wave.2.bubble"
         case .pauseWhenTakenOff: "pause.circle"
         case .actionButtonNoiseCancelling: "button.programmable"
+        case .touchControls: "hand.tap"
+        case .soundQuality: "hifispeaker"
         }
     }
 }

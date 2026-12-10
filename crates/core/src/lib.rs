@@ -17,8 +17,8 @@ pub mod registry;
 
 pub use calls::CallAmbience;
 pub use device::{
-    Ambient, AutoOff, Battery, BatteryLayout, Brand, ConnectedDevice, Device, Feature, ListeningMode, Mode,
-    NoiseButton, PairedDevice, Setting, SpeakToChatEnd, Update, VoiceSensitivity,
+    Ambient, AutoOff, Battery, BatteryLayout, Brand, ConnectedDevice, Device, Earbud, Feature, ListeningMode, Mode,
+    NoiseButton, PairedDevice, QuickAccess, Setting, SpeakToChatEnd, Tap, TouchFunction, Update, VoiceSensitivity,
 };
 pub use driver::{Driver, Frame, Output};
 pub use equalizer::{EqBands, EqLayout, EqPreset, Equalizer};

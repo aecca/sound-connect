@@ -9,12 +9,17 @@
 
 use super::Protocol;
 use super::command::{
-    ChatOptions, NoiseControl, NoiseLayout, Reply, Request, auto_off_code, auto_off_from_code, chat_end_code,
-    chat_options, codec_name, eq_byte, five_band_equalizer, preset_code, sensitivity_code,
+    ChatOptions, NoiseControl, NoiseLayout, Reply, Request, TOUCH_NOISE_CONTROL, auto_off_code, auto_off_from_code,
+    chat_end_code, chat_options, codec_name, eq_byte, five_band_equalizer, preset_code, sensitivity_code,
+    touch_function, touch_function_code,
 };
 use crate::device::{Battery, ListeningMode};
 use crate::equalizer::{EqBands, EqLayout};
 
+/// Battery "inquired types".
+const BATTERY_SINGLE: u8 = 0x00;
+const BATTERY_EARBUDS: u8 = 0x01;
+const BATTERY_CASE: u8 = 0x02;
 /// Noise control's "inquired type": noise cancelling and ambient sound
 /// together.
 const NOISE_TYPE: u8 = 0x02;
@@ -41,15 +46,31 @@ const EQUALIZER: u8 = 0x01;
 const NO_PRESET: u8 = 0xff;
 /// DSEE Extreme, among the audio settings.
 const UPSCALING: u8 = 0x02;
+/// Sound quality over a steadier connection, next to DSEE. Its value is
+/// inverted: 0x00 means sound quality.
+const SOUND_QUALITY: u8 = 0x01;
+/// What each earbud does when touched, among the system settings; left and
+/// right follow.
+const TOUCH_FUNCTIONS: u8 = 0x06;
+const PAIR: u8 = 0x02;
+/// The touch panel, among the touch settings (0xd6..0xd9).
+const TOUCH_SENSOR: u8 = 0xd2;
+/// Voice prompts' switch, in the second table.
+const VOICE_PROMPTS: [u8; 2] = [0x01, 0x01];
+/// Noise cancelling optimizer states: checking how they're worn, measuring
+/// the air pressure, and analyzing. The others mean it isn't running.
+const OPTIMIZING: [u8; 3] = [0x01, 0x02, 0x10];
 
 /// The payload of a request, or `None` for those this protocol isn't used
-/// for here: earbuds, the ten-band equalizer, the NC/AMB button's setting and
-/// the connected devices.
+/// for here: the ten-band equalizer, the NC/AMB button's setting, Quick
+/// Access and the connected devices.
 pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
     let payload = match request {
         Request::Init => vec![0x00, 0x00],
         Request::FirmwareVersion => vec![0x04, 0x02],
-        Request::Battery => vec![0x10, 0x00],
+        Request::Battery => vec![0x10, BATTERY_SINGLE],
+        Request::EarbudBattery(_) => vec![0x10, BATTERY_EARBUDS],
+        Request::CaseBattery => vec![0x10, BATTERY_CASE],
         Request::Codec => vec![0x18, 0x00],
         Request::NoiseControl => vec![0x66, NOISE_TYPE],
         Request::SetNoiseControl(nc) => noise_payload(nc),
@@ -73,8 +94,21 @@ pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
         Request::AutoOff => vec![0xf6, AUTO_OFF],
         Request::SetAutoOff(choice) => [&[0xf8, AUTO_OFF, 0x01][..], &auto_off_code(*choice)].concat(),
         Request::PowerOff => vec![0x22, 0x00, 0x01],
-        Request::EarbudBattery
-        | Request::CaseBattery
+        Request::VoicePrompts => [&[0x46][..], &VOICE_PROMPTS].concat(),
+        Request::SetVoicePrompts(on) => [&[0x48][..], &VOICE_PROMPTS, &[u8::from(*on)]].concat(),
+        Request::TouchSensor => vec![0xd6, TOUCH_SENSOR],
+        Request::SetTouchSensor(on) => vec![0xd8, TOUCH_SENSOR, 0x01, u8::from(*on)],
+        Request::SoundQuality => vec![0xe6, SOUND_QUALITY],
+        Request::SetSoundQuality(on) => vec![0xe8, SOUND_QUALITY, 0x00, u8::from(!on)],
+        Request::TouchFunctions => vec![0xf6, TOUCH_FUNCTIONS],
+        // Noise control is always 0x00 in this protocol.
+        Request::SetTouchFunctions { left, right, .. } => {
+            let code = |function| touch_function_code(function, TOUCH_NOISE_CONTROL);
+            vec![0xf8, TOUCH_FUNCTIONS, PAIR, code(*left), code(*right)]
+        }
+        Request::OptimizeNoiseCancelling => vec![0x84, 0x01, 0x00, 0x01],
+        Request::QuickAccess
+        | Request::SetQuickAccess { .. }
         | Request::Equalizer(EqLayout::TenBands)
         | Request::SetEqualizerPreset(EqLayout::TenBands, _)
         | Request::SetEqualizerBands(EqBands::Ten(_))
@@ -123,12 +157,17 @@ fn chat_options_payload(options: &ChatOptions) -> Vec<u8> {
 /// Parses a reply or notification payload. Returns `None` for messages this
 /// app doesn't use.
 pub(super) fn parse(p: &[u8]) -> Option<Reply> {
+    let battery = |i: usize| Battery { level: p[i], charging: p[i + 1] == 0x01 };
     match *p.first()? {
         // Its protocol version follows, which nothing here needs.
         0x01 => Some(Reply::Ready { protocol: Protocol::V1, table2: false }),
         0x05 if p.len() > 3 && p[1] == 0x02 => Some(Reply::Firmware(String::from_utf8_lossy(&p[3..]).into_owned())),
-        0x11 | 0x13 if p.len() == 4 && p[1] == 0x00 => {
-            Some(Reply::Battery(Battery { level: p[2], charging: p[3] == 0x01 }))
+        0x11 | 0x13 if p.len() == 4 && p[1] == BATTERY_SINGLE => Some(Reply::Battery(battery(2))),
+        0x11 | 0x13 if p.len() == 4 && p[1] == BATTERY_CASE => Some(Reply::CaseBattery(battery(2))),
+        // An earbud that isn't reporting, e.g. while in its case, says 0.
+        0x11 | 0x13 if p.len() == 6 && p[1] == BATTERY_EARBUDS => {
+            let earbud = |i: usize| (p[i] != 0).then(|| battery(i));
+            Some(Reply::EarbudBattery { left: earbud(2), right: earbud(4) })
         }
         0x19 | 0x1b if p.len() == 3 && p[1] == 0x00 => Some(Reply::Codec(codec_name(p[2]))),
         0x67 | 0x69 if p.len() == 8 && p[1] == NOISE_TYPE => noise_control(p).map(Reply::NoiseControl),
@@ -145,6 +184,20 @@ pub(super) fn parse(p: &[u8]) -> Option<Reply> {
             Some(Reply::Equalizer(five_band_equalizer(p[2], p[4..10].try_into().ok()?)))
         }
         0xe7 | 0xe9 if p.len() == 4 && p[1] == UPSCALING => Some(Reply::Dsee(p[3] == 0x01)),
+        0xe7 | 0xe9 if p.len() == 4 && p[1] == SOUND_QUALITY => Some(Reply::SoundQuality(p[3] == 0x00)),
+        0xd7 | 0xd9 if p.len() == 4 && p[1] == TOUCH_SENSOR => Some(Reply::TouchSensor(p[3] == 0x01)),
+        0xf7 | 0xf9 if p.len() == 5 && p[1] == TOUCH_FUNCTIONS && p[2] == PAIR => {
+            Some(Reply::TouchFunctions { left: touch_function(p[3])?, right: touch_function(p[4])? })
+        }
+        0x85 if p.len() == 4 => Some(Reply::Optimizing(OPTIMIZING.contains(&p[3]))),
+        _ => None,
+    }
+}
+
+/// Parses a reply or notification from the second command table.
+pub(super) fn parse_table_2(p: &[u8]) -> Option<Reply> {
+    match *p.first()? {
+        0x47 | 0x49 if p.len() == 4 && p[1..3] == VOICE_PROMPTS => Some(Reply::VoicePrompts(p[3] == 0x01)),
         _ => None,
     }
 }
@@ -175,7 +228,10 @@ fn noise_control(p: &[u8]) -> Option<NoiseControl> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::TouchFunction;
     use crate::device::{AutoOff, SpeakToChatEnd, VoiceSensitivity};
+    use crate::drivers::sony::command::EarbudBattery;
+    use crate::drivers::sony::frame::kind;
     use crate::equalizer::{EqPreset, Equalizer};
 
     fn noise(mode: ListeningMode, focus_on_voice: bool, ambient_level: u8) -> NoiseControl {
@@ -204,7 +260,6 @@ mod tests {
 
     #[test]
     fn has_no_messages_for_what_it_isnt_used_for() {
-        assert_eq!(payload(&Request::EarbudBattery), None);
         assert_eq!(payload(&Request::Equalizer(EqLayout::TenBands)), None);
         assert_eq!(payload(&Request::NoiseButton), None);
         assert_eq!(payload(&Request::PlayFrom(*b"AA:BB:CC:DD:EE:FF")), None);
@@ -269,8 +324,25 @@ mod tests {
         // Gadgetbridge's test notification.
         assert_eq!(parse(&[0x1b, 0x00, 0x01]), Some(Reply::Codec("SBC".into())));
         assert_eq!(parse(&[0x19, 0x00, 0x10]), Some(Reply::Codec("LDAC".into())));
-        // Earbuds' batteries aren't read in this protocol here.
-        assert_eq!(parse(&[0x11, 0x01, 80, 0, 75, 0]), None);
+    }
+
+    // Layouts per Gadgetbridge, which reads the WF-1000XM3 and WF-SP800N's
+    // batteries this way.
+    #[test]
+    fn reads_earbud_and_case_batteries() {
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual)), [0x10, 0x01]);
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual2)), [0x10, 0x01]);
+        assert_eq!(sent(Request::CaseBattery), [0x10, 0x02]);
+        let level = |level, charging| Some(Battery { level, charging });
+        assert_eq!(
+            parse(&[0x11, 0x01, 80, 0x00, 75, 0x01]),
+            Some(Reply::EarbudBattery { left: level(80, false), right: level(75, true) })
+        );
+        assert_eq!(
+            parse(&[0x13, 0x01, 0, 0x00, 60, 0x00]),
+            Some(Reply::EarbudBattery { left: None, right: level(60, false) })
+        );
+        assert_eq!(parse(&[0x13, 0x02, 45, 0x01]), Some(Reply::CaseBattery(Battery { level: 45, charging: true })));
     }
 
     // Unlike the newer protocol's, these switches aren't inverted.
@@ -290,8 +362,46 @@ mod tests {
         assert_eq!(sent(Request::SetDsee(false)), [0xe8, 0x02, 0x00, 0x00]);
         assert_eq!(parse(&[0xe7, 0x02, 0x00, 0x01]), Some(Reply::Dsee(true)));
         assert_eq!(parse(&[0xe9, 0x02, 0x00, 0x00]), Some(Reply::Dsee(false)));
-        // The same opcodes carry LDAC's setting.
-        assert_eq!(parse(&[0xe7, 0x01, 0x00, 0x01]), None);
+    }
+
+    // Layouts per Gadgetbridge; sound quality and voice prompts are
+    // WH-1000XM3 settings, the touch functions the WF-1000XM3's.
+    #[test]
+    fn encodes_and_parses_the_newer_settings() {
+        // The same opcodes as DSEE, inverted: 0x00 is sound quality.
+        assert_eq!(sent(Request::SoundQuality), [0xe6, 0x01]);
+        assert_eq!(sent(Request::SetSoundQuality(true)), [0xe8, 0x01, 0x00, 0x00]);
+        assert_eq!(parse(&[0xe7, 0x01, 0x00, 0x01]), Some(Reply::SoundQuality(false)));
+        assert_eq!(parse(&[0xe9, 0x01, 0x00, 0x00]), Some(Reply::SoundQuality(true)));
+
+        assert_eq!(sent(Request::SetTouchSensor(false)), [0xd8, 0xd2, 0x01, 0x00]);
+        assert_eq!(parse(&[0xd7, 0xd2, 0x01, 0x01]), Some(Reply::TouchSensor(true)));
+
+        assert_eq!(Request::VoicePrompts.kind(), kind::COMMAND_2);
+        assert_eq!(sent(Request::VoicePrompts), [0x46, 0x01, 0x01]);
+        assert_eq!(sent(Request::SetVoicePrompts(true)), [0x48, 0x01, 0x01, 0x01]);
+        assert_eq!(parse_table_2(&[0x49, 0x01, 0x01, 0x00]), Some(Reply::VoicePrompts(false)));
+        assert_eq!(parse(&[0x49, 0x01, 0x01, 0x00]), None);
+
+        let touch = |left, right| Request::SetTouchFunctions { left, right, noise_control: 0x35 };
+        // Noise control is 0x00 here, whatever the model.
+        assert_eq!(sent(touch(TouchFunction::NoiseControl, TouchFunction::Playback)), [0xf8, 0x06, 0x02, 0x00, 0x20]);
+        assert_eq!(sent(touch(TouchFunction::Volume, TouchFunction::Nothing)), [0xf8, 0x06, 0x02, 0x10, 0xff]);
+        assert_eq!(
+            parse(&[0xf7, 0x06, 0x02, 0x20, 0x00]),
+            Some(Reply::TouchFunctions { left: TouchFunction::Playback, right: TouchFunction::NoiseControl })
+        );
+        assert_eq!(parse(&[0xf7, 0x06, 0x02, 0x42, 0x00]), None);
+        assert_eq!(payload(&Request::QuickAccess), None);
+    }
+
+    #[test]
+    fn optimizes_noise_cancelling() {
+        assert_eq!(sent(Request::OptimizeNoiseCancelling), [0x84, 0x01, 0x00, 0x01]);
+        // Checking how they're worn, then analyzing, then done.
+        assert_eq!(parse(&[0x85, 0x01, 0x00, 0x01]), Some(Reply::Optimizing(true)));
+        assert_eq!(parse(&[0x85, 0x01, 0x00, 0x10]), Some(Reply::Optimizing(true)));
+        assert_eq!(parse(&[0x85, 0x01, 0x00, 0x11]), Some(Reply::Optimizing(false)));
     }
 
     #[test]
@@ -311,8 +421,9 @@ mod tests {
         assert_eq!(sent(Request::SetAutoOff(AutoOff::Never)), [0xf8, 0x04, 0x01, 0x11, 0x00]);
         assert_eq!(parse(&[0xf7, 0x04, 0x01, 0x10, 0x00]), Some(Reply::AutoOff(AutoOff::WhenTakenOff)));
         assert_eq!(parse(&[0xf9, 0x04, 0x01, 0x11, 0x00]), Some(Reply::AutoOff(AutoOff::Never)));
-        // A timer another app set.
+        // A timer, which headsets without a wear sensor offer (WH-1000XM3).
         assert_eq!(parse(&[0xf7, 0x04, 0x01, 0x02, 0x02]), Some(Reply::AutoOff(AutoOff::Minutes(60))));
+        assert_eq!(sent(Request::SetAutoOff(AutoOff::Minutes(30))), [0xf8, 0x04, 0x01, 0x01, 0x01]);
     }
 
     #[test]

@@ -10,7 +10,10 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Selectable, Sizable, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use sc_core::{AutoOff, Battery, Device, Feature, ListeningMode, Setting, SpeakToChatEnd, VoiceSensitivity};
+use sc_core::{
+    AutoOff, Battery, Device, Earbud, Feature, ListeningMode, Setting, SpeakToChatEnd, Tap, TouchFunction,
+    VoiceSensitivity,
+};
 
 use crate::calls::Calls;
 use crate::equalizer;
@@ -400,6 +403,74 @@ impl Panel {
         Some(v_flex().child(div().px_2().pt_1().child("Devices")).children(rows).text_color(p.label))
     }
 
+    /// What each earbud does when touched, once the earbuds have said.
+    fn touch_functions(&self, device: &Device, p: Palette, cx: &App) -> Option<impl IntoElement> {
+        let (left, right) = self.headset.read(cx).touch_functions.filter(|_| !device.touch_functions.is_empty())?;
+        let side = |id, earbud, current| {
+            let headset = self.headset.clone();
+            choice_buttons(id, &device.touch_functions, current, short_touch_name, false, move |function, cx| {
+                headset.update(cx, |headset, cx| headset.change(Setting::TouchFunction(earbud, function), cx))
+            })
+        };
+        let rows = v_flex()
+            .px_2()
+            .py_1()
+            .gap_1p5()
+            .child("Left Earbud")
+            .child(side("touch-left", Earbud::Left, left))
+            .child("Right Earbud")
+            .child(side("touch-right", Earbud::Right, right));
+        Some(rows.text_color(p.label))
+    }
+
+    /// What tapping two and three times opens, once the headset has said.
+    fn quick_access(&self, device: &Device, p: Palette, cx: &App) -> Option<impl IntoElement> {
+        let (double_tap, triple_tap) =
+            self.headset.read(cx).quick_access.filter(|_| !device.quick_access.is_empty())?;
+        let taps = |id, tap, current| {
+            let headset = self.headset.clone();
+            choice_buttons(
+                id,
+                &device.quick_access,
+                current,
+                |choice| choice.name().into(),
+                false,
+                move |choice, cx| {
+                    headset.update(cx, |headset, cx| headset.change(Setting::QuickAccess(tap, choice), cx))
+                },
+            )
+        };
+        let rows = v_flex()
+            .px_2()
+            .py_1()
+            .gap_1p5()
+            .child("Quick Access: Double Tap")
+            .child(taps("quick-double", Tap::Double, double_tap))
+            .child("Quick Access: Triple Tap")
+            .child(taps("quick-triple", Tap::Triple, triple_tap));
+        Some(rows.text_color(p.label))
+    }
+
+    /// Tunes noise cancelling to the wearer and the air pressure.
+    fn noise_optimizer(&self, device: &Device, p: Palette, cx: &App) -> Option<impl IntoElement> {
+        if !device.noise_optimizer {
+            return None;
+        }
+        let optimizing = self.headset.read(cx).optimizing;
+        let headset = self.headset.clone();
+        let button = Button::new("optimize")
+            .label(if optimizing { "Optimizing…" } else { "Optimize Noise Cancelling" })
+            .small()
+            .w_full()
+            .disabled(optimizing)
+            .on_click(move |_, _, cx| {
+                headset.update(cx, |headset, cx| headset.change(Setting::OptimizeNoiseCancelling, cx))
+            });
+        let caption =
+            div().text_size(px(11.)).text_color(p.secondary).child("Put them on first. It takes a few seconds.");
+        Some(v_flex().px_2().py_1().gap_1().child(button).child(caption))
+    }
+
     /// What the headset's noise control button switches between, once the
     /// headset has said.
     fn noise_button(&self, device: &Device, p: Palette, cx: &App) -> Option<impl IntoElement> {
@@ -470,6 +541,9 @@ impl Panel {
             .when_some(self.equalizer(p, cx), |this, equalizer| this.child(separator(p)).child(equalizer))
             .when_some(self.auto_off(device, p, cx), |this, auto_off| this.child(separator(p)).child(auto_off))
             .when_some(self.noise_button(device, p, cx), |this, button| this.child(separator(p)).child(button))
+            .when_some(self.touch_functions(device, p, cx), |this, touch| this.child(separator(p)).child(touch))
+            .when_some(self.quick_access(device, p, cx), |this, quick| this.child(separator(p)).child(quick))
+            .when_some(self.noise_optimizer(device, p, cx), |this, optimizer| this.child(separator(p)).child(optimizer))
             .when_some(self.play_from(p, cx), |this, play_from| this.child(separator(p)).child(play_from))
             .when_some(self.devices(p, cx), |this, devices| this.child(separator(p)).child(devices))
             .child(separator(p))
@@ -586,6 +660,17 @@ fn choice_buttons<T: Copy + PartialEq + 'static>(
                 on_choose(choice, cx);
             }
         })
+}
+
+/// Touch functions short enough to sit side by side.
+fn short_touch_name(function: TouchFunction) -> SharedString {
+    match function {
+        TouchFunction::NoiseControl => "Noise",
+        TouchFunction::Playback => "Playback",
+        TouchFunction::Volume => "Volume",
+        TouchFunction::Nothing => "Nothing",
+    }
+    .into()
 }
 
 /// Auto-off choices short enough to sit side by side.

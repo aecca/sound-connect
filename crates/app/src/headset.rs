@@ -8,8 +8,8 @@ use std::sync::mpsc;
 use gpui_kit::*;
 use sc_bluetooth::{Event, PairedHeadset, Request};
 use sc_core::{
-    AutoOff, Battery, ConnectedDevice, Device, EqPreset, Equalizer, Feature, ListeningMode, NoiseButton, PairedDevice,
-    Setting, SpeakToChatEnd, Update, VoiceSensitivity,
+    AutoOff, Battery, ConnectedDevice, Device, Earbud, EqPreset, Equalizer, Feature, ListeningMode, NoiseButton,
+    PairedDevice, QuickAccess, Setting, SpeakToChatEnd, Tap, TouchFunction, Update, VoiceSensitivity,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +40,12 @@ pub struct Headset {
     pub voice_sensitivity: Option<VoiceSensitivity>,
     pub speak_to_chat_end: Option<SpeakToChatEnd>,
     pub equalizer: Option<Equalizer>,
+    /// What each earbud does when touched: left, then right.
+    pub touch_functions: Option<(TouchFunction, TouchFunction)>,
+    /// What tapping two and three times opens.
+    pub quick_access: Option<(QuickAccess, QuickAccess)>,
+    /// Noise cancelling is being optimized.
+    pub optimizing: bool,
     /// The devices the headset is connected to, when it says.
     pub connected_devices: Vec<ConnectedDevice>,
     /// The devices the headset is paired with, when it says.
@@ -73,6 +79,9 @@ impl Headset {
             voice_sensitivity: None,
             speak_to_chat_end: None,
             equalizer: None,
+            touch_functions: None,
+            quick_access: None,
+            optimizing: false,
             connected_devices: Vec::new(),
             paired_devices: Vec::new(),
             paired: Vec::new(),
@@ -131,6 +140,9 @@ impl Headset {
             Update::Equalizer(equalizer) => self.equalizer = Some(equalizer),
             Update::ConnectedDevices(devices) => self.connected_devices = devices,
             Update::PairedDevices(devices) => self.paired_devices = devices,
+            Update::TouchFunctions { left, right } => self.touch_functions = Some((left, right)),
+            Update::QuickAccess { double_tap, triple_tap } => self.quick_access = Some((double_tap, triple_tap)),
+            Update::OptimizingNoiseCancelling(optimizing) => self.optimizing = optimizing,
             // Not shown on Linux.
             Update::Firmware(_) => {}
         }
@@ -179,6 +191,22 @@ impl Headset {
             }
             Setting::ConnectDevice(id) => mark_connected(&mut self.paired_devices, id, true),
             Setting::DisconnectDevice(id) => mark_connected(&mut self.paired_devices, id, false),
+            &Setting::TouchFunction(earbud, function) => match &mut self.touch_functions {
+                Some((left, right)) => {
+                    let side = if earbud == Earbud::Left { left } else { right };
+                    std::mem::replace(side, function) != function
+                }
+                None => false,
+            },
+            &Setting::QuickAccess(tap, choice) => match &mut self.quick_access {
+                Some((double_tap, triple_tap)) => {
+                    let taps = if tap == Tap::Double { double_tap } else { triple_tap };
+                    std::mem::replace(taps, choice) != choice
+                }
+                None => false,
+            },
+            // The headset says when it starts and finishes.
+            Setting::OptimizeNoiseCancelling => !self.optimizing,
             Setting::PowerOff => true,
         };
         if changed {

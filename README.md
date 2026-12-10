@@ -17,12 +17,12 @@
 ## Features
 
 - **No phone needed**: Everything you'd open your headphones' phone app for, one click away in your menu bar or system tray
-- **Noise control**: Switch between Noise Cancelling, Ambient Sound and Off, choose how much outside sound you hear, and turn on Focus on Voice
+- **Noise control**: Switch between Noise Cancelling, Ambient Sound and Off, choose how much outside sound you hear, turn on Focus on Voice, and tune noise cancelling to how you wear them
 - **Hear yourself on calls**: Switches to Ambient Sound on its own when a call starts, and back when it ends
-- **Shape your sound**: Pick an equalizer preset or make your own, and turn on DSEE Extreme to bring back detail in compressed music
+- **Shape your sound**: Pick an equalizer preset or make your own, turn on DSEE Extreme to bring back detail in compressed music, and choose sound quality over a steadier connection
 - **Battery at a glance**: See each earbud and the case, get a notification when it runs low, and on a Mac, see it next to the menu bar icon
 - **Smart settings**: Speak-to-Chat and how readily it notices you, voice prompts, pausing music when you take your headphones off, and when they turn off on their own. On a Mac, you can also turn them off from the menu
-- **Buttons your way**: Choose what the noise control button switches between, or have the Bose Action button change noise cancelling
+- **Buttons your way**: Choose what the noise control button switches between, what each earbud does when you touch it, what a double or triple tap opens, or have the Bose Action button change noise cancelling. Turn off the touch controls when you don't need them
 - **Switch devices**: When your Sony headphones are connected to your phone and your computer at once, choose which one you hear. On a Bose QuietComfort 35, see every device it's paired with and connect or disconnect each one
 - **One-click connect**: Connect your headphones when they're paired but not connected
 - **See every change**: On a Mac, a pop-up shows the new mode when you change it with the button on your headphones or a shortcut
@@ -106,19 +106,26 @@ On Linux, `sound-connect status` shows the mode and battery level, and `sound-co
 - **WH-1000XM5**
 - **WH-1000XM6**
 - **WH-1000XM4**
+- **WH-1000XM3**
+- **WH-1000XM2**
 - **WH-CH720N**
 - **ULT WEAR** (WH-ULT900N)
 - **WF-1000XM6**
 - **WF-1000XM5**
 - **WF-1000XM4**
+- **WF-1000XM3**
+- **WF-SP800N**
 - **LinkBuds S**
+- **LinkBuds**
+- **WF-C710N**, **WF-C700N**, **WF-C510** and **WF-C500**
+- **WI-SP600N** and **WI-C100**
 
 **Bose**
 
 - **QuietComfort 35**
 - **QuietComfort 35 II**
 
-Sound Connect shows only the settings your model has. Older Sony models, such as the WH-1000XM3, aren't supported yet.
+Sound Connect shows only the settings your model has.
 
 ## Something Not Working?
 
