@@ -2,10 +2,10 @@
 //! Music apps.
 //!
 //! Supported: QuietComfort 35 and 35 II, Noise Cancelling Headphones 700,
-//! QuietComfort 45 and QuietComfort Earbuds, all on the Serial Port channel.
-//! The QuietComfort Ultra models speak BMAP on another channel, and other
-//! Bose headsets with other functions, so they're reported as unsupported
-//! for now.
+//! QuietComfort 45, QuietComfort Headphones and QuietComfort Earbuds, all on
+//! the Serial Port channel. The QuietComfort Ultra models speak BMAP on
+//! another channel, which bosectl opens by its number, and other Bose
+//! headsets with other functions, so they aren't supported yet.
 
 mod packet;
 
@@ -75,12 +75,13 @@ const fn newer(product_id: u16, name: &'static str, noise: NoiseControl, voice_p
 }
 
 /// A user has tried a QuietComfort 35 II, its paired devices included.
-const MODELS: [Model; 5] = [
+const MODELS: [Model; 6] = [
     QC35,
     Model { product_id: 0x4020, name: "QuietComfort 35 II", tested: true, action_button: true, ..QC35 },
     // It answers changes only once asked to report them, per bosectl.
     Model { notifications: true, ..newer(0x4024, "Noise Cancelling Headphones 700", NoiseControl::Steps, false) },
     newer(0x4039, "QuietComfort 45", NoiseControl::AudioModes, true),
+    newer(0x4075, "QuietComfort Headphones", NoiseControl::AudioModes, true),
     newer(0x402f, "QuietComfort Earbuds", NoiseControl::AudioModes, true),
 ];
 
@@ -764,12 +765,14 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_quietcomfort_earbuds() {
+    fn knows_the_quietcomfort_earbuds_and_headphones() {
         let now = Instant::now();
         let (_, device, _) = newer_model([0x40, 0x2f], now);
         assert_eq!(device.model, "QuietComfort Earbuds");
         assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
         assert!(!device.tested && !device.power_off);
+        let (_, device, _) = newer_model([0x40, 0x75], now);
+        assert_eq!(device.model, "QuietComfort Headphones");
     }
 
     #[test]
@@ -777,7 +780,7 @@ mod tests {
         let now = Instant::now();
         let mut driver = BoseDriver::new("Bose QC Ultra");
         driver.start(now);
-        let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x75, 0x00]), now);
+        let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x82, 0x00]), now);
         assert!(matches!(&output.updates[..], [Update::Unsupported(_)]));
     }
 
