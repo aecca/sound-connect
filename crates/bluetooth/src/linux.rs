@@ -2,18 +2,19 @@
 //!
 //! BlueZ owns SDP and RFCOMM: we register a client profile for the service
 //! carrying the headset's protocol, ask BlueZ to connect it, and BlueZ hands
-//! the connected socket to our profile. It all runs on a single-threaded Tokio runtime
-//! inside the Bluetooth thread.
+//! the connected socket to our profile. Models that keep their protocol on a
+//! channel of their own get a socket connected straight to it. It all runs
+//! on a single-threaded Tokio runtime inside the Bluetooth thread.
 
 use std::collections::HashSet;
 use std::error::Error;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bluer::rfcomm::{Profile, ProfileHandle, ReqError, Role, Stream};
+use bluer::rfcomm::{Profile, ProfileHandle, ReqError, Role, SocketAddr, Stream};
 use bluer::{Device, Uuid};
 use futures::{FutureExt, StreamExt};
-use sc_core::{Driver, Frame, Output, SERVICES, channel_service, driver_for};
+use sc_core::{Driver, Frame, Output, SERVICES, channel_service, driver_for, fixed_channel};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::time;
@@ -216,9 +217,17 @@ fn services() -> Vec<(&'static str, Uuid)> {
 struct Headset {
     device: Device,
     name: String,
-    /// The service whose channel carries its protocol.
-    channel: Uuid,
+    carrier: Carrier,
     driver: Box<dyn Driver>,
+}
+
+/// What carries a headset's protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Carrier {
+    /// A service's channel, which BlueZ looks up and connects.
+    Service(Uuid),
+    /// A channel the model keeps it on, connected to straight away.
+    Channel(u8),
 }
 
 impl Headset {
@@ -238,15 +247,29 @@ impl Headset {
         let Some(&(service_name, _)) = services.iter().find(|(_, uuid)| uuids.contains(uuid)) else {
             return Ok(None);
         };
-        let Some(channel) = channel_for(service_name, &uuids) else { return Ok(None) };
+        let Some(carrier) = carrier(&device, service_name, &uuids).await else { return Ok(None) };
         let driver = driver_for(&name, service_name);
-        Ok(driver.map(|driver| Self { device, name, channel, driver }))
+        Ok(driver.map(|driver| Self { device, name, carrier, driver }))
     }
 
     /// Asks BlueZ to drop the profile connection, which closes its copy of
-    /// the socket. Ours alone doesn't keep the channel open.
+    /// the socket. Ours alone doesn't keep the channel open. A socket
+    /// connected straight to a channel closes once ours is dropped.
     async fn disconnect(&self) {
-        let _ = time::timeout(DISCONNECT_TIMEOUT, self.device.disconnect_profile(&self.channel)).await;
+        if let Carrier::Service(uuid) = self.carrier {
+            let _ = time::timeout(DISCONNECT_TIMEOUT, self.device.disconnect_profile(&uuid)).await;
+        }
+    }
+}
+
+/// What carries the protocol of a headset recognized by `service`: a channel
+/// its model keeps it on, found by the product ID in its Device ID record,
+/// or the service carrying it, if the headset offers that.
+async fn carrier(device: &Device, service: &str, offered: &HashSet<Uuid>) -> Option<Carrier> {
+    let product_id = device.modalias().await.ok().flatten().and_then(|modalias| u16::try_from(modalias.product).ok());
+    match product_id.and_then(|product_id| fixed_channel(service, product_id)) {
+        Some(channel) => Some(Carrier::Channel(channel)),
+        None => channel_for(service, offered).map(Carrier::Service),
     }
 }
 
@@ -289,10 +312,16 @@ async fn connect(
         }
     };
     for headset in headsets {
-        let Some((_, profile)) = profiles.iter_mut().find(|(uuid, _)| *uuid == headset.channel) else {
-            continue;
+        let opened = match headset.carrier {
+            Carrier::Service(uuid) => {
+                let Some((_, profile)) = profiles.iter_mut().find(|(registered, _)| *registered == uuid) else {
+                    continue;
+                };
+                open(&headset, uuid, profile).await
+            }
+            Carrier::Channel(channel) => open_channel(&headset, channel).await,
         };
-        match open(&headset, profile).await {
+        match opened {
             Ok(stream) => return Some(Channel { headset, stream, _profiles: profiles }),
             Err(error) => {
                 eprintln!("bluetooth: can't open the control channel of {}: {error}", headset.name);
@@ -347,7 +376,7 @@ async fn paired(
 }
 
 /// The device, if it's a paired headset that isn't connected and offers a
-/// supported service together with the one carrying its protocol, as
+/// supported service, with something to carry its protocol, as
 /// [`Headset::check`] requires once it's connected.
 async fn disconnected_headset(
     device: &Device,
@@ -362,8 +391,8 @@ async fn disconnected_headset(
         return Ok(None);
     }
     let uuids = device.uuids().await?.unwrap_or_default();
-    let supported =
-        services.iter().any(|&(service, uuid)| uuids.contains(&uuid) && channel_for(service, &uuids).is_some());
+    let Some(&(service, _)) = services.iter().find(|(_, uuid)| uuids.contains(uuid)) else { return Ok(None) };
+    let supported = carrier(device, service, &uuids).await.is_some();
     Ok(supported.then(|| PairedHeadset { address: device.address().to_string(), name }))
 }
 
@@ -385,7 +414,7 @@ async fn connect_paired(bluez: &bluer::Session, address: &str) -> Result<(), Box
 async fn register(bluez: &bluer::Session, headsets: &[Headset]) -> bluer::Result<Vec<(Uuid, ProfileHandle)>> {
     let mut profiles: Vec<(Uuid, ProfileHandle)> = Vec::new();
     for headset in headsets {
-        let uuid = headset.channel;
+        let Carrier::Service(uuid) = headset.carrier else { continue };
         if profiles.iter().any(|(registered, _)| *registered == uuid) {
             continue;
         }
@@ -404,7 +433,7 @@ async fn register(bluez: &bluer::Session, headsets: &[Headset]) -> bluer::Result
 /// Connects the headset's service and accepts the socket BlueZ hands over.
 /// BlueZ only answers `ConnectProfile` once the socket is taken, so both
 /// run at once.
-async fn open(headset: &Headset, profile: &mut ProfileHandle) -> Result<Stream, Box<dyn Error>> {
+async fn open(headset: &Headset, service: Uuid, profile: &mut ProfileHandle) -> Result<Stream, Box<dyn Error>> {
     // Turn away sockets from attempts that already gave up.
     while let Some(Some(request)) = profile.next().now_or_never() {
         request.reject(ReqError::Canceled);
@@ -419,9 +448,16 @@ async fn open(headset: &Headset, profile: &mut ProfileHandle) -> Result<Stream, 
         }
         Err(bluer::Error { kind: bluer::ErrorKind::Failed, message: "the profile was unregistered".into() })
     };
-    let connect = headset.device.connect_profile(&headset.channel);
+    let connect = headset.device.connect_profile(&service);
     let (_, stream) = time::timeout(CONNECT_TIMEOUT, async { tokio::try_join!(connect, accept) }).await??;
     Ok(stream)
+}
+
+/// Connects a socket straight to the channel the headset's model keeps its
+/// protocol on.
+async fn open_channel(headset: &Headset, channel: u8) -> Result<Stream, Box<dyn Error>> {
+    let address = SocketAddr::new(headset.device.address(), channel);
+    Ok(time::timeout(CONNECT_TIMEOUT, Stream::connect(address)).await??)
 }
 
 #[cfg(test)]

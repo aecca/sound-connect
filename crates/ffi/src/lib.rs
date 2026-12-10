@@ -274,6 +274,14 @@ pub fn channel_service(service: String) -> String {
     sc_core::channel_service(&service).to_owned()
 }
 
+/// The RFCOMM channel carrying the protocol of a headset recognized by
+/// `service`, when its model keeps it on a channel of its own; `product_id`
+/// is the one in its Device ID record.
+#[uniffi::export]
+pub fn fixed_channel(service: String, product_id: u16) -> Option<u8> {
+    sc_core::fixed_channel(&service, product_id)
+}
+
 /// The headset with this Bluetooth name, given the control service it offers.
 #[uniffi::export]
 pub fn headset_for(name: String, service: String) -> Option<Arc<Headset>> {

@@ -2,10 +2,12 @@
 //! Music apps.
 //!
 //! Supported: QuietComfort 35 and 35 II, Noise Cancelling Headphones 700,
-//! QuietComfort 45, QuietComfort Headphones and QuietComfort Earbuds, all on
-//! the Serial Port channel. The QuietComfort Ultra models speak BMAP on
-//! another channel, which bosectl opens by its number, and other Bose
-//! headsets with other functions, so they aren't supported yet.
+//! QuietComfort 45, QuietComfort Headphones and QuietComfort Earbuds on the
+//! Serial Port channel, and the QuietComfort Ultra Headphones (2nd Gen),
+//! QuietComfort Headphones (2nd Gen) and QuietComfort Ultra Earbuds (2nd Gen)
+//! on a channel of their own, which transports find with [`fixed_channel`].
+//! The first QuietComfort Ultra models and other Bose headsets haven't been
+//! checked, so they aren't supported yet.
 
 mod packet;
 
@@ -22,8 +24,14 @@ use crate::queue::StopAndWait;
 
 /// Apple's Wireless iAP service, which Bose headsets advertise and are recognized by; BMAP isn't on its channel.
 pub const SERVICE: &str = "00000000-DECA-FADE-DECA-DEAFDECACAFF";
-/// Serial Port, whose channel carries BMAP on the supported models.
+/// Serial Port, whose channel carries BMAP on the models without a [`fixed_channel`].
 pub const CHANNEL_SERVICE: &str = "00001101-0000-1000-8000-00805F9B34FB";
+
+/// The RFCOMM channel carrying BMAP on the model with this product ID, as
+/// its Device ID record gives it, when that isn't Serial Port's channel.
+pub fn fixed_channel(product_id: u16) -> Option<u8> {
+    MODELS.iter().find(|model| model.product_id == product_id)?.channel
+}
 
 /// How a model's noise cancelling is changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +60,12 @@ struct Model {
     paired_devices: bool,
     /// Answers changes only once it's been asked to report them.
     notifications: bool,
+    /// The RFCOMM channel carrying BMAP, when it isn't Serial Port's.
+    channel: Option<u8>,
+    /// Reports each earbud's and the case's battery.
+    earbuds: bool,
+    /// Can pause what's playing when taken off.
+    auto_pause: bool,
 }
 
 /// The QuietComfort 35, whose layouts the other models start from.
@@ -65,6 +79,9 @@ const QC35: Model = Model {
     action_button: false,
     paired_devices: true,
     notifications: false,
+    channel: None,
+    earbuds: false,
+    auto_pause: false,
 };
 
 /// Newer models, as bosectl's users checked them: their noise cancelling
@@ -74,8 +91,20 @@ const fn newer(product_id: u16, name: &'static str, noise: NoiseControl, voice_p
     Model { product_id, name, noise, voice_prompts, auto_off: false, paired_devices: false, ..QC35 }
 }
 
+/// The QuietComfort Ultra (2nd Gen) family, as bosectl's users checked them:
+/// on a channel of their own, switching between Quiet and Aware, with voice
+/// prompts and pausing when taken off.
+const fn ultra(product_id: u16, name: &'static str, earbuds: bool) -> Model {
+    Model {
+        channel: Some(ULTRA_CHANNEL),
+        earbuds,
+        auto_pause: true,
+        ..newer(product_id, name, NoiseControl::AudioModes, true)
+    }
+}
+
 /// A user has tried a QuietComfort 35 II, its paired devices included.
-const MODELS: [Model; 6] = [
+const MODELS: [Model; 9] = [
     QC35,
     Model { product_id: 0x4020, name: "QuietComfort 35 II", tested: true, action_button: true, ..QC35 },
     // It answers changes only once asked to report them, per bosectl.
@@ -83,7 +112,14 @@ const MODELS: [Model; 6] = [
     newer(0x4039, "QuietComfort 45", NoiseControl::AudioModes, true),
     newer(0x4075, "QuietComfort Headphones", NoiseControl::AudioModes, true),
     newer(0x402f, "QuietComfort Earbuds", NoiseControl::AudioModes, true),
+    ultra(0x4082, "QuietComfort Ultra Headphones (2nd Gen)", false),
+    ultra(0x4083, "QuietComfort Headphones (2nd Gen)", false),
+    ultra(0x4062, "QuietComfort Ultra Earbuds (2nd Gen)", true),
 ];
+
+/// The channel the QuietComfort Ultra (2nd Gen) family carries BMAP on, per
+/// bosectl. Their Serial Port channel refuses connections.
+const ULTRA_CHANNEL: u8 = 2;
 
 /// What the Noise Cancelling Headphones 700 is asked to report: a mask,
 /// then a big-endian bitmap of blocks 0, 1, 2, 4, 5, 9, 16 and 18, as Bose's
@@ -116,6 +152,13 @@ const AUTO_OFF: [AutoOff; 6] = [
     AutoOff::Minutes(60),
     AutoOff::Minutes(180),
 ];
+
+/// The parts of the QuietComfort Ultra Earbuds (2nd Gen) in their battery
+/// records, per bosectl, and the level of a part that isn't reporting.
+const RIGHT_EARBUD: u8 = 1;
+const LEFT_EARBUD: u8 = 2;
+const CASE: u8 = 3;
+const NO_LEVEL: u8 = 0xff;
 
 const VOICE_PROMPTS_ON: u8 = 1 << 5;
 const LANGUAGE_MASK: u8 = 0x1f;
@@ -154,13 +197,16 @@ impl Model {
                 (vec![mode(ListeningMode::NoiseCancelling, "Quiet"), mode(ListeningMode::Ambient, "Aware")], None)
             }
         };
-        let features =
-            [(self.voice_prompts, Feature::VoicePrompts), (self.action_button, Feature::ActionButtonNoiseCancelling)];
+        let features = [
+            (self.voice_prompts, Feature::VoicePrompts),
+            (self.auto_pause, Feature::PauseWhenTakenOff),
+            (self.action_button, Feature::ActionButtonNoiseCancelling),
+        ];
         Device {
             brand: Brand::Bose,
             model: self.name.to_owned(),
             tested: self.tested,
-            battery: BatteryLayout::Single,
+            battery: if self.earbuds { BatteryLayout::Earbuds } else { BatteryLayout::Single },
             modes,
             ambient,
             features: features.into_iter().filter_map(|(has, feature)| has.then_some(feature)).collect(),
@@ -184,6 +230,7 @@ impl Model {
         };
         let others = [
             (self.voice_prompts, Function::VOICE_PROMPTS),
+            (self.auto_pause, Function::AUTO_PAUSE),
             (self.auto_off, Function::AUTO_OFF),
             (self.action_button, Function::BUTTONS),
         ];
@@ -328,6 +375,7 @@ impl BoseDriver {
         }
         match packet.function {
             Function::NOISE_STEPS if self.noise_control(NoiseControl::Steps) => self.noise_step(&packet.payload),
+            Function::BATTERY if self.model.is_some_and(|model| model.earbuds) => earbud_batteries(&packet.payload),
             _ => self.update_value(packet).into_iter().collect(),
         }
     }
@@ -355,6 +403,7 @@ impl BoseDriver {
                 self.language = Some(byte & LANGUAGE_MASK);
                 Some(Update::Feature(Feature::VoicePrompts, byte & VOICE_PROMPTS_ON != 0))
             }
+            Function::AUTO_PAUSE => payload.first().map(|&on| Update::Feature(Feature::PauseWhenTakenOff, on != 0)),
             Function::AUTO_OFF => {
                 let minutes = *payload.first()?;
                 Some(Update::AutoOff(if minutes == 0 { AutoOff::Never } else { AutoOff::Minutes(minutes.into()) }))
@@ -436,6 +485,11 @@ impl Driver for BoseDriver {
                 let byte = language | if on { VOICE_PROMPTS_ON } else { 0 };
                 self.request(Packet::set_get(Function::VOICE_PROMPTS, vec![byte]), now)
             }
+            Setting::Feature(Feature::PauseWhenTakenOff, on)
+                if self.device.features.contains(&Feature::PauseWhenTakenOff) =>
+            {
+                self.request(Packet::set_get(Function::AUTO_PAUSE, vec![u8::from(on)]), now)
+            }
             Setting::Feature(Feature::ActionButtonNoiseCancelling, on)
                 if self.device.features.contains(&Feature::ActionButtonNoiseCancelling) =>
             {
@@ -487,6 +541,18 @@ impl Driver for BoseDriver {
         }
         self.requests.tick(now).map(|packet| packet.encode()).into_iter().collect()
     }
+}
+
+/// Each earbud's and the case's battery, from records that may come in any
+/// order.
+fn earbud_batteries(payload: &[u8]) -> Vec<Update> {
+    let (records, _) = payload.as_chunks::<4>();
+    let level = |part| {
+        let &[level, _, _, _] = records.iter().find(|record| record[3] == part)?;
+        (level != NO_LEVEL).then_some(Battery { level, charging: false })
+    };
+    let earbuds = Update::Earbuds { left: level(LEFT_EARBUD), right: level(RIGHT_EARBUD) };
+    std::iter::once(earbuds).chain(level(CASE).map(Update::CaseBattery)).collect()
 }
 
 /// An address as people write it, the way the headset sends it: "AA:BB:CC:DD:EE:FF".
@@ -775,12 +841,72 @@ mod tests {
         assert_eq!(device.model, "QuietComfort Headphones");
     }
 
+    // Per bosectl, checked on a QuietComfort Ultra Headphones (2nd Gen) on
+    // firmware 8.2.20.
+    #[test]
+    fn switches_modes_and_pauses_when_taken_off_on_the_quietcomfort_ultra() {
+        let now = Instant::now();
+        let (mut driver, device, output) = newer_model([0x40, 0x82], now);
+        assert_eq!(device.model, "QuietComfort Ultra Headphones (2nd Gen)");
+        assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
+        assert_eq!(device.features, [Feature::VoicePrompts, Feature::PauseWhenTakenOff]);
+        assert_eq!(device.battery, BatteryLayout::Single);
+        assert_eq!(output.updates, [Update::Battery(Battery { level: 60, charging: false })]);
+        assert_eq!(output.writes, [vec![0x1f, 0x03, 0x01, 0x00]]);
+        let output = driver.receive(&status(Function::AUDIO_MODE, &[0x00]), now);
+        assert_eq!(output.updates, [Update::Mode(ListeningMode::NoiseCancelling)]);
+        assert_eq!(output.writes, [vec![0x01, 0x03, 0x01, 0x00]]);
+        let output = driver.receive(&status(Function::VOICE_PROMPTS, &[0x41, 0x00, 0x00, 0x81, 0x02, 0x00, 0x00]), now);
+        assert_eq!(output.updates, [Update::Feature(Feature::VoicePrompts, false)]);
+        assert_eq!(output.writes, [vec![0x01, 0x18, 0x01, 0x00]]);
+        let output = driver.receive(&[0x01, 0x18, 0x03, 0x01, 0x01], now);
+        assert_eq!(output.updates, [Update::Feature(Feature::PauseWhenTakenOff, true)]);
+
+        assert_eq!(
+            driver.set(Setting::Feature(Feature::PauseWhenTakenOff, false), now),
+            [vec![0x01, 0x18, 0x02, 0x01, 0x00]]
+        );
+        driver.receive(&status(Function::AUTO_PAUSE, &[0x00]), now);
+        assert_eq!(driver.set(Setting::Mode(ListeningMode::Ambient), now), [vec![0x1f, 0x03, 0x05, 0x02, 0x01, 0x00]]);
+        driver.receive(&[0x1f, 0x03, 0x07, 0x00], now);
+        driver.receive(&status(Function::AUDIO_MODE, &[0x01]), now);
+        assert_eq!(driver.refresh(now), [vec![0x02, 0x02, 0x01, 0x00]]);
+
+        let (_, device, _) = newer_model([0x40, 0x83], now);
+        assert_eq!(device.model, "QuietComfort Headphones (2nd Gen)");
+    }
+
+    // Per bosectl, checked on a QuietComfort Ultra Earbuds (2nd Gen): a record
+    // for each part, in any order, and one for both earbuds that isn't shown.
+    #[test]
+    fn reports_each_earbud_and_the_case_on_the_quietcomfort_ultra_earbuds() {
+        let now = Instant::now();
+        let (mut driver, device, _) = newer_model([0x40, 0x62], now);
+        assert_eq!(device.model, "QuietComfort Ultra Earbuds (2nd Gen)");
+        assert_eq!(device.battery, BatteryLayout::Earbuds);
+        let level = |level| Some(Battery { level, charging: false });
+        let records = [0x3c, 0xff, 0xff, 0x01, 0x3c, 0xff, 0xff, 0x02, 0x3c, 0xff, 0xff, 0x04, 0x50, 0xff, 0xff, 0x03];
+        assert_eq!(
+            driver.receive(&status(Function::BATTERY, &records), now).updates,
+            [
+                Update::Earbuds { left: level(60), right: level(60) },
+                Update::CaseBattery(Battery { level: 80, charging: false })
+            ]
+        );
+        // The left earbud isn't reporting, and the case isn't listed.
+        let records = [0x2d, 0xff, 0xff, 0x01, 0xff, 0xff, 0xff, 0x02];
+        assert_eq!(
+            driver.receive(&status(Function::BATTERY, &records), now).updates,
+            [Update::Earbuds { left: None, right: level(45) }]
+        );
+    }
+
     #[test]
     fn reports_other_bose_models_as_unsupported() {
         let now = Instant::now();
-        let mut driver = BoseDriver::new("Bose QC Ultra");
+        let mut driver = BoseDriver::new("Bose QC Ultra Headphones");
         driver.start(now);
-        let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x82, 0x00]), now);
+        let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x66, 0x00]), now);
         assert!(matches!(&output.updates[..], [Update::Unsupported(_)]));
     }
 
