@@ -126,10 +126,12 @@ On Linux, `sound-connect status` shows the mode and battery level, and `sound-co
 - **QuietComfort 35 II**
 - **Noise Cancelling Headphones 700**
 - **QuietComfort 45**
-- **QuietComfort Headphones**
+- **QuietComfort Headphones** and **QuietComfort Headphones (2nd Gen)**
 - **QuietComfort Earbuds**
+- **QuietComfort Ultra Headphones (2nd Gen)**
+- **QuietComfort Ultra Earbuds (2nd Gen)**
 
-The QuietComfort Ultra models aren't supported yet.
+The first QuietComfort Ultra Headphones and Earbuds aren't supported yet.
 
 Sound Connect shows only the settings your model has.
 
