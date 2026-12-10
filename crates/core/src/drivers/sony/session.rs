@@ -75,8 +75,9 @@ impl Session {
 
     fn outgoing(&self, request: &Request) -> Option<Outgoing> {
         let (kind, payload) = match self.protocol {
-            Protocol::V2 => (request.kind(), request.payload()),
-            Protocol::V1 => (kind::COMMAND, command_v1::payload(request)?),
+            Protocol::V2 => (request.kind(), request.payload()?),
+            // The tables are the same in both.
+            Protocol::V1 => (request.kind(), command_v1::payload(request)?),
         };
         Some(Outgoing { request: discriminant(request), kind, payload })
     }
@@ -92,6 +93,7 @@ impl Session {
             (Protocol::V2, kind::COMMAND) => parse(&message.payload),
             (Protocol::V2, kind::COMMAND_2) => parse_table_2(&message.payload),
             (Protocol::V1, kind::COMMAND) => command_v1::parse(&message.payload),
+            (Protocol::V1, kind::COMMAND_2) => command_v1::parse_table_2(&message.payload),
             _ => None,
         }
     }

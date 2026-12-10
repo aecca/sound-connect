@@ -45,6 +45,15 @@ pub struct Device {
     pub equalizer: Option<EqLayout>,
     /// It can be turned off from the app, with [`Setting::PowerOff`].
     pub power_off: bool,
+    /// Choices for what each earbud does when touched; empty when it can't
+    /// be changed.
+    pub touch_functions: Vec<TouchFunction>,
+    /// Choices for what tapping it two or three times opens (Sony's Quick
+    /// Access); empty when it doesn't have it.
+    pub quick_access: Vec<QuickAccess>,
+    /// Noise cancelling can be tuned to the wearer, with
+    /// [`Setting::OptimizeNoiseCancelling`].
+    pub noise_optimizer: bool,
 }
 
 impl Device {
@@ -71,6 +80,9 @@ impl Device {
             speak_to_chat_options: false,
             equalizer: None,
             power_off: false,
+            touch_functions: Vec::new(),
+            quick_access: Vec::new(),
+            noise_optimizer: false,
         }
     }
 }
@@ -149,6 +161,10 @@ pub enum Feature {
     /// A button that can either change noise cancelling or call the phone's
     /// voice assistant (Bose's Action button) changes noise cancelling.
     ActionButtonNoiseCancelling,
+    /// The touch panel on an ear cup controls playback and calls.
+    TouchControls,
+    /// Prefer sound quality, with codecs like LDAC, to a steadier connection.
+    SoundQuality,
 }
 
 impl Feature {
@@ -159,6 +175,8 @@ impl Feature {
             Self::VoicePrompts => "Voice Prompts",
             Self::PauseWhenTakenOff => "Pause When Taken Off",
             Self::ActionButtonNoiseCancelling => "Action Button for Noise Cancelling",
+            Self::TouchControls => "Touch Controls",
+            Self::SoundQuality => "Prioritize Sound Quality",
         }
     }
 
@@ -170,6 +188,10 @@ impl Feature {
             Self::PauseWhenTakenOff => "Pauses music when you take them off, and plays it when you put them back on",
             Self::ActionButtonNoiseCancelling => {
                 "The Action button switches noise cancelling, instead of your phone's voice assistant"
+            }
+            Self::TouchControls => "Play, pause, skip and answer calls by touching the ear cup",
+            Self::SoundQuality => {
+                "Uses the best sound your computer can stream, like LDAC, instead of a steadier connection"
             }
         }
     }
@@ -218,6 +240,62 @@ impl NoiseButton {
             Self::NoiseCancellingAmbient => "Noise Cancelling and Ambient Sound",
             Self::NoiseCancellingOff => "Noise Cancelling and Off",
             Self::AmbientOff => "Ambient Sound and Off",
+        }
+    }
+}
+
+/// One earbud of a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Earbud {
+    Left,
+    Right,
+}
+
+/// What touching an earbud does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TouchFunction {
+    /// Switches between the listening modes.
+    NoiseControl,
+    /// Plays, pauses and skips tracks.
+    Playback,
+    Volume,
+    Nothing,
+}
+
+impl TouchFunction {
+    pub const ALL: [Self; 4] = [Self::NoiseControl, Self::Playback, Self::Volume, Self::Nothing];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoiseControl => "Noise Control",
+            Self::Playback => "Playback Control",
+            Self::Volume => "Volume Control",
+            Self::Nothing => "Nothing",
+        }
+    }
+}
+
+/// Tapping twice or three times, for [`QuickAccess`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tap {
+    Double,
+    Triple,
+}
+
+/// What a Quick Access tap opens on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuickAccess {
+    Nothing,
+    Spotify,
+}
+
+impl QuickAccess {
+    pub const ALL: [Self; 2] = [Self::Nothing, Self::Spotify];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "Nothing",
+            Self::Spotify => "Spotify",
         }
     }
 }
@@ -320,6 +398,16 @@ pub enum Update {
     ConnectedDevices(Vec<ConnectedDevice>),
     /// Every device it's paired with, when it says.
     PairedDevices(Vec<PairedDevice>),
+    TouchFunctions {
+        left: TouchFunction,
+        right: TouchFunction,
+    },
+    QuickAccess {
+        double_tap: QuickAccess,
+        triple_tap: QuickAccess,
+    },
+    /// Noise cancelling is being optimized, or no longer is.
+    OptimizingNoiseCancelling(bool),
 }
 
 /// Something the user changed.
@@ -346,6 +434,11 @@ pub enum Setting {
     DisconnectDevice(String),
     /// Turn the headset off, on every device it's connected to.
     PowerOff,
+    TouchFunction(Earbud, TouchFunction),
+    QuickAccess(Tap, QuickAccess),
+    /// Tune noise cancelling to the wearer and the air pressure, which takes
+    /// a few seconds of quiet.
+    OptimizeNoiseCancelling,
 }
 
 #[cfg(test)]

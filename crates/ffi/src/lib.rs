@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use sc_core::{
-    Battery, BatteryLayout, Brand, ConnectedDevice, Driver, EqLayout, Feature, ListeningMode, NoiseButton,
-    PairedDevice, SpeakToChatEnd, VoiceSensitivity,
+    Battery, BatteryLayout, Brand, ConnectedDevice, Driver, Earbud, EqLayout, Feature, ListeningMode, NoiseButton,
+    PairedDevice, QuickAccess, SpeakToChatEnd, Tap, TouchFunction, VoiceSensitivity,
 };
 
 uniffi::setup_scaffolding!();
@@ -46,6 +46,34 @@ pub enum Feature {
     VoicePrompts,
     PauseWhenTakenOff,
     ActionButtonNoiseCancelling,
+    TouchControls,
+    SoundQuality,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Earbud {
+    Left,
+    Right,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TouchFunction {
+    NoiseControl,
+    Playback,
+    Volume,
+    Nothing,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Tap {
+    Double,
+    Triple,
+}
+
+#[uniffi::remote(Enum)]
+pub enum QuickAccess {
+    Nothing,
+    Spotify,
 }
 
 #[uniffi::remote(Enum)]
@@ -138,6 +166,9 @@ pub struct Device {
     pub speak_to_chat_options: bool,
     pub equalizer: Option<EqLayout>,
     pub power_off: bool,
+    pub touch_functions: Vec<TouchFunction>,
+    pub quick_access: Vec<QuickAccess>,
+    pub noise_optimizer: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
@@ -192,6 +223,9 @@ pub enum Update {
     Equalizer { equalizer: Equalizer },
     ConnectedDevices { devices: Vec<ConnectedDevice> },
     PairedDevices { devices: Vec<PairedDevice> },
+    TouchFunctions { left: TouchFunction, right: TouchFunction },
+    QuickAccess { double_tap: QuickAccess, triple_tap: QuickAccess },
+    OptimizingNoiseCancelling { optimizing: bool },
 }
 
 /// Something the user changed. See `sc_core::Setting`.
@@ -211,6 +245,9 @@ pub enum Setting {
     ConnectDevice { id: String },
     DisconnectDevice { id: String },
     PowerOff,
+    TouchFunction { earbud: Earbud, function: TouchFunction },
+    QuickAccess { tap: Tap, choice: QuickAccess },
+    OptimizeNoiseCancelling,
 }
 
 /// What to do after the headset said something: frames to write, in order,
@@ -361,6 +398,16 @@ pub fn noise_button_name(choice: NoiseButton) -> String {
 }
 
 #[uniffi::export]
+pub fn touch_function_name(function: TouchFunction) -> String {
+    function.name().to_owned()
+}
+
+#[uniffi::export]
+pub fn quick_access_name(choice: QuickAccess) -> String {
+    choice.name().to_owned()
+}
+
+#[uniffi::export]
 pub fn voice_sensitivities() -> Vec<VoiceSensitivity> {
     VoiceSensitivity::ALL.to_vec()
 }
@@ -401,6 +448,9 @@ impl From<sc_core::Device> for Device {
             speak_to_chat_options: device.speak_to_chat_options,
             equalizer: device.equalizer,
             power_off: device.power_off,
+            touch_functions: device.touch_functions,
+            quick_access: device.quick_access,
+            noise_optimizer: device.noise_optimizer,
         }
     }
 }
@@ -522,6 +572,9 @@ impl From<sc_core::Update> for Update {
             U::Equalizer(equalizer) => Self::Equalizer { equalizer: equalizer.into() },
             U::ConnectedDevices(devices) => Self::ConnectedDevices { devices },
             U::PairedDevices(devices) => Self::PairedDevices { devices },
+            U::TouchFunctions { left, right } => Self::TouchFunctions { left, right },
+            U::QuickAccess { double_tap, triple_tap } => Self::QuickAccess { double_tap, triple_tap },
+            U::OptimizingNoiseCancelling(optimizing) => Self::OptimizingNoiseCancelling { optimizing },
         }
     }
 }
@@ -543,6 +596,9 @@ impl From<Setting> for sc_core::Setting {
             Setting::ConnectDevice { id } => Self::ConnectDevice(id),
             Setting::DisconnectDevice { id } => Self::DisconnectDevice(id),
             Setting::PowerOff => Self::PowerOff,
+            Setting::TouchFunction { earbud, function } => Self::TouchFunction(earbud, function),
+            Setting::QuickAccess { tap, choice } => Self::QuickAccess(tap, choice),
+            Setting::OptimizeNoiseCancelling => Self::OptimizeNoiseCancelling,
         }
     }
 }

@@ -38,6 +38,13 @@ final class HeadsetModel {
     var voiceSensitivity: VoiceSensitivity?
     var speakToChatEnd: SpeakToChatEnd?
     var equalizer: Equalizer?
+    /// What each earbud does when touched.
+    var leftTouch: TouchFunction?
+    var rightTouch: TouchFunction?
+    /// What tapping two and three times opens.
+    var doubleTap: QuickAccess?
+    var tripleTap: QuickAccess?
+    var optimizingNoiseCancelling = false
     /// The devices the headset is connected to, when it says.
     var connectedDevices: [ConnectedDevice] = []
     /// The devices the headset is paired with, when it says.
@@ -83,6 +90,9 @@ final class HeadsetModel {
         case .equalizer(let value): equalizer = value
         case .connectedDevices(let devices): connectedDevices = devices
         case .pairedDevices(let devices): pairedDevices = devices
+        case .touchFunctions(let left, let right): (leftTouch, rightTouch) = (left, right)
+        case .quickAccess(let double, let triple): (doubleTap, tripleTap) = (double, triple)
+        case .optimizingNoiseCancelling(let optimizing): optimizingNoiseCancelling = optimizing
         }
     }
 
@@ -105,6 +115,11 @@ final class HeadsetModel {
         voiceSensitivity = nil
         speakToChatEnd = nil
         equalizer = nil
+        leftTouch = nil
+        rightTouch = nil
+        doubleTap = nil
+        tripleTap = nil
+        optimizingNoiseCancelling = false
         connectedDevices = []
         pairedDevices = []
     }
@@ -171,6 +186,21 @@ final class HeadsetModel {
             guard let index = pairedDevices.firstIndex(where: { $0.id == id && $0.connected && !$0.thisDevice })
             else { return }
             pairedDevices[index].connected = false
+        case .touchFunction(.left, let function):
+            guard let leftTouch, leftTouch != function else { return }
+            self.leftTouch = function
+        case .touchFunction(.right, let function):
+            guard let rightTouch, rightTouch != function else { return }
+            self.rightTouch = function
+        case .quickAccess(.double, let choice):
+            guard let doubleTap, doubleTap != choice else { return }
+            self.doubleTap = choice
+        case .quickAccess(.triple, let choice):
+            guard let tripleTap, tripleTap != choice else { return }
+            self.tripleTap = choice
+        // The headset says when it starts and finishes.
+        case .optimizeNoiseCancelling:
+            guard !optimizingNoiseCancelling else { return }
         case .powerOff:
             break
         }

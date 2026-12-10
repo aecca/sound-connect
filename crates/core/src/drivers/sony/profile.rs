@@ -6,7 +6,9 @@
 //! `tested` have been tried on real hardware by this project.
 
 use super::command::{EarbudBattery, Request, auto_off_choices, auto_off_timers};
-use crate::device::{Ambient, BatteryLayout, Brand, Device, Feature, ListeningMode, Mode, NoiseButton};
+use crate::device::{
+    Ambient, BatteryLayout, Brand, Device, Feature, ListeningMode, Mode, NoiseButton, QuickAccess, TouchFunction,
+};
 use crate::equalizer::EqLayout;
 
 /// Which batteries a model reports.
@@ -42,6 +44,16 @@ pub(super) struct Profile {
     /// How Speak-to-Chat listens and when it ends can be changed.
     pub speak_to_chat_options: bool,
     pub power_off: bool,
+    pub voice_prompts: bool,
+    /// The ear cup's touch panel can be turned off.
+    pub touch_sensor: bool,
+    /// It can prefer sound quality to a steadier connection.
+    pub sound_quality: bool,
+    /// What each earbud does when touched can be changed.
+    pub touch_functions: bool,
+    pub quick_access: bool,
+    /// It can tune noise cancelling to the wearer (older protocol).
+    pub noise_optimizer: bool,
 }
 
 /// Headsets that aren't in the list get the WH-1000XM5's feature set, the
@@ -61,6 +73,12 @@ const UNKNOWN: Profile = Profile {
     noise_button: false,
     speak_to_chat_options: false,
     power_off: true,
+    voice_prompts: true,
+    touch_sensor: false,
+    sound_quality: false,
+    touch_functions: false,
+    quick_access: false,
+    noise_optimizer: false,
 };
 
 /// Earbuds that report each side and their case.
@@ -70,7 +88,14 @@ const WF_C_EARBUDS: Batteries = Batteries::Earbuds { left_right: EarbudBattery::
 
 /// The over-ear 1000X models, with everything the protocol offers.
 const fn over_ear(model: &'static str, equalizer: EqLayout) -> Profile {
-    Profile { model, equalizer: Some(equalizer), noise_button: true, speak_to_chat_options: true, ..UNKNOWN }
+    Profile {
+        model,
+        equalizer: Some(equalizer),
+        noise_button: true,
+        speak_to_chat_options: true,
+        touch_sensor: true,
+        ..UNKNOWN
+    }
 }
 
 /// Other over-ear models: without Speak-to-Chat, and some without a wear
@@ -80,7 +105,7 @@ const fn plain_over_ear(model: &'static str, wear_sensor: bool) -> Profile {
 }
 
 const fn earbuds(model: &'static str, wind_reduction: bool, speak_to_chat_options: bool) -> Profile {
-    Profile { model, batteries: EARBUDS, wind_reduction, speak_to_chat_options, ..UNKNOWN }
+    Profile { model, batteries: EARBUDS, wind_reduction, speak_to_chat_options, touch_functions: true, ..UNKNOWN }
 }
 
 /// Models from before Speak-to-Chat, which speak the older protocol, like
@@ -93,6 +118,12 @@ const fn older(model: &'static str) -> Profile {
 /// sensor, and some without noise cancelling or ambient sound.
 const fn basic(model: &'static str, batteries: Batteries, noise_cancelling: bool, ambient_sound: bool) -> Profile {
     Profile { model, batteries, noise_cancelling, ambient_sound, speak_to_chat: false, wear_sensor: false, ..UNKNOWN }
+}
+
+/// The WF-C series after the WF-C500, with ambient sound, and noise
+/// cancelling on some. Gadgetbridge has no voice prompts for them.
+const fn wf_c(model: &'static str, noise_cancelling: bool) -> Profile {
+    Profile { voice_prompts: false, touch_functions: true, ..basic(model, WF_C_EARBUDS, noise_cancelling, true) }
 }
 
 /// How a model is told apart by its Bluetooth name, in upper case.
@@ -116,34 +147,74 @@ use Name::{Contains, Is};
 
 /// The models and the names that identify them.
 const PROFILES: [(&[Name], Profile); 20] = [
-    (&[Contains("WH-1000XM5")], Profile { tested: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) }),
+    (
+        &[Contains("WH-1000XM5")],
+        Profile { tested: true, quick_access: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) },
+    ),
     // The older protocol has no setting for what the NC/AMB button switches
     // between. Gadgetbridge lists wind noise reduction for this model.
     (
         &[Contains("WH-1000XM4")],
-        Profile { model: "WH-1000XM4", wind_reduction: true, speak_to_chat_options: true, ..UNKNOWN },
+        Profile {
+            model: "WH-1000XM4",
+            wind_reduction: true,
+            speak_to_chat_options: true,
+            touch_sensor: true,
+            noise_optimizer: true,
+            ..UNKNOWN
+        },
     ),
     (&[Contains("WH-1000XM6")], over_ear("WH-1000XM6", EqLayout::TenBands)),
     // Neither can be turned off from an app, per Gadgetbridge, and only the
     // WH-1000XM3 lets you choose when it turns off by itself.
-    (&[Contains("WH-1000XM3")], Profile { auto_off_timers: true, power_off: false, ..older("WH-1000XM3") }),
-    (&[Contains("WH-1000XM2")], Profile { power_off: false, ..older("WH-1000XM2") }),
+    (
+        &[Contains("WH-1000XM3")],
+        Profile {
+            auto_off_timers: true,
+            power_off: false,
+            touch_sensor: true,
+            sound_quality: true,
+            noise_optimizer: true,
+            ..older("WH-1000XM3")
+        },
+    ),
+    (
+        &[Contains("WH-1000XM2")],
+        Profile { power_off: false, voice_prompts: false, noise_optimizer: true, ..older("WH-1000XM2") },
+    ),
     (&[Contains("WH-CH720N")], plain_over_ear("WH-CH720N", false)),
     // Sony Device Center lists a wear sensor on the ULT WEAR.
-    (&[Contains("ULT WEAR"), Contains("WH-ULT900N")], plain_over_ear("ULT WEAR", true)),
+    (
+        &[Contains("ULT WEAR"), Contains("WH-ULT900N")],
+        Profile { touch_sensor: true, sound_quality: true, quick_access: true, ..plain_over_ear("ULT WEAR", true) },
+    ),
     // Neckbands.
     (&[Contains("WI-SP600N")], Profile { dsee: false, auto_off_timers: true, ..older("WI-SP600N") }),
     (&[Contains("WI-C100")], basic("WI-C100", Batteries::Single, false, false)),
     // Gadgetbridge has no Speak-to-Chat options for the WF-1000XM4.
     (&[Contains("WF-1000XM4")], earbuds("WF-1000XM4", true, false)),
-    (&[Contains("WF-1000XM5")], earbuds("WF-1000XM5", true, true)),
-    (&[Contains("WF-1000XM6")], earbuds("WF-1000XM6", false, true)),
-    (&[Contains("WF-1000XM3")], Profile { batteries: EARBUDS, wear_sensor: true, ..older("WF-1000XM3") }),
+    // Gadgetbridge has no voice prompts for these.
+    (&[Contains("WF-1000XM5")], Profile { voice_prompts: false, ..earbuds("WF-1000XM5", true, true) }),
+    (&[Contains("WF-1000XM6")], Profile { voice_prompts: false, ..earbuds("WF-1000XM6", false, true) }),
+    (
+        &[Contains("WF-1000XM3")],
+        Profile { batteries: EARBUDS, wear_sensor: true, touch_functions: true, ..older("WF-1000XM3") },
+    ),
     (
         &[Contains("WF-SP800N")],
-        Profile { batteries: EARBUDS, wind_reduction: false, dsee: false, wear_sensor: true, ..older("WF-SP800N") },
+        Profile {
+            batteries: EARBUDS,
+            wind_reduction: false,
+            dsee: false,
+            wear_sensor: true,
+            touch_functions: true,
+            ..older("WF-SP800N")
+        },
     ),
-    (&[Contains("LINKBUDS S"), Contains("WF-LS900N")], earbuds("LinkBuds S", false, true)),
+    (
+        &[Contains("LINKBUDS S"), Contains("WF-LS900N")],
+        Profile { quick_access: true, ..earbuds("LinkBuds S", false, true) },
+    ),
     // Open earbuds: they let outside sound in, with nothing to switch.
     (
         &[Is("LINKBUDS"), Contains("WF-L900")],
@@ -154,11 +225,11 @@ const PROFILES: [(&[Name], Profile); 20] = [
         &[Contains("WF-C500")],
         basic("WF-C500", Batteries::Earbuds { left_right: EarbudBattery::Dual2, case: false }, false, false),
     ),
-    (&[Contains("WF-C510")], basic("WF-C510", WF_C_EARBUDS, false, true)),
+    (&[Contains("WF-C510")], wf_c("WF-C510", false)),
     // Gadgetbridge changes their NC/AMB button and when they turn off with
     // other messages than the ones here, so neither is offered.
-    (&[Contains("WF-C700N")], basic("WF-C700N", WF_C_EARBUDS, true, true)),
-    (&[Contains("WF-C710N")], basic("WF-C710N", WF_C_EARBUDS, true, true)),
+    (&[Contains("WF-C700N")], wf_c("WF-C700N", true)),
+    (&[Contains("WF-C710N")], wf_c("WF-C710N", true)),
 ];
 
 /// The profile for a headset, from its Bluetooth name.
@@ -184,6 +255,9 @@ impl Profile {
             (self.speak_to_chat, Feature::SpeakToChat),
             (self.dsee, Feature::Dsee),
             (self.wear_sensor, Feature::PauseWhenTakenOff),
+            (self.voice_prompts, Feature::VoicePrompts),
+            (self.touch_sensor, Feature::TouchControls),
+            (self.sound_quality, Feature::SoundQuality),
         ]
         .into_iter()
         .filter_map(|(has, feature)| has.then_some(feature))
@@ -208,6 +282,15 @@ impl Profile {
             speak_to_chat_options: self.speak_to_chat && self.speak_to_chat_options,
             equalizer: self.equalizer,
             power_off: self.power_off,
+            // Switching noise control by touch needs something to switch.
+            touch_functions: TouchFunction::ALL
+                .into_iter()
+                .filter(|function| {
+                    self.touch_functions && (self.has_noise_control() || *function != TouchFunction::NoiseControl)
+                })
+                .collect(),
+            quick_access: if self.quick_access { QuickAccess::ALL.to_vec() } else { Vec::new() },
+            noise_optimizer: self.noise_optimizer,
         }
     }
 
@@ -240,6 +323,14 @@ impl Profile {
         if self.noise_button {
             requests.push(Request::NoiseButton);
         }
+        let settings = [
+            (self.voice_prompts, Request::VoicePrompts),
+            (self.touch_sensor, Request::TouchSensor),
+            (self.sound_quality, Request::SoundQuality),
+            (self.touch_functions, Request::TouchFunctions),
+            (self.quick_access, Request::QuickAccess),
+        ];
+        requests.extend(settings.into_iter().filter_map(|(has, request)| has.then_some(request)));
         requests
     }
 
@@ -320,6 +411,9 @@ mod tests {
                 Request::PauseWhenTakenOff,
                 Request::AutoOff,
                 Request::NoiseButton,
+                Request::VoicePrompts,
+                Request::TouchSensor,
+                Request::QuickAccess,
             ]
         );
         assert!(!profile_for("WF-1000XM5").initial_requests().contains(&Request::NoiseButton));
@@ -333,10 +427,12 @@ mod tests {
         assert!(!profile_for("WH-CH720N").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("ULT WEAR").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("WH-1000XM6").initial_requests().contains(&Request::Equalizer(EqLayout::TenBands)));
-        // Everything the WH-1000XM5 is asked but the NC/AMB button.
+        // Everything the WH-1000XM5 is asked but the NC/AMB button and Quick
+        // Access.
         let xm4 = profile_for("WH-1000XM4").initial_requests();
         let xm5 = profile_for("WH-1000XM5").initial_requests();
-        assert_eq!(xm4, xm5[..xm5.len() - 1]);
+        let newer_only = [Request::NoiseButton, Request::QuickAccess];
+        assert_eq!(xm4, xm5.into_iter().filter(|request| !newer_only.contains(request)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -358,7 +454,18 @@ mod tests {
     #[test]
     fn describes_the_device_for_apps() {
         let xm5 = profile_for("WH-1000XM5").device("WH-1000XM5");
-        assert_eq!(xm5.features, [Feature::SpeakToChat, Feature::Dsee, Feature::PauseWhenTakenOff]);
+        assert_eq!(
+            xm5.features,
+            [
+                Feature::SpeakToChat,
+                Feature::Dsee,
+                Feature::PauseWhenTakenOff,
+                Feature::VoicePrompts,
+                Feature::TouchControls
+            ]
+        );
+        assert_eq!(xm5.quick_access, QuickAccess::ALL);
+        assert!(xm5.touch_functions.is_empty() && !xm5.noise_optimizer);
         assert_eq!(xm5.auto_off, [AutoOff::WhenTakenOff, AutoOff::Never]);
         assert_eq!(xm5.modes.len(), 3);
         assert!(profile_for("WH-CH720N").device("WH-CH720N").auto_off.is_empty());
@@ -370,6 +477,10 @@ mod tests {
         assert_eq!(xm4.features, xm5.features);
         assert_eq!(xm4.modes.len(), 4);
         assert!(xm4.noise_button.is_empty() && xm4.speak_to_chat_options && !xm4.tested);
+        assert!(xm4.noise_optimizer && xm4.quick_access.is_empty());
+
+        let wf = profile_for("WF-1000XM4").device("WF-1000XM4");
+        assert_eq!(wf.touch_functions, TouchFunction::ALL);
 
         let unknown = profile_for("Sony Speaker").device("Sony Speaker");
         assert_eq!((unknown.model.as_str(), unknown.tested), ("Sony Speaker", false));
@@ -378,7 +489,8 @@ mod tests {
     #[test]
     fn describes_older_and_basic_models() {
         let xm3 = profile_for("WH-1000XM3").device("WH-1000XM3");
-        assert_eq!(xm3.features, [Feature::Dsee]);
+        assert_eq!(xm3.features, [Feature::Dsee, Feature::VoicePrompts, Feature::TouchControls, Feature::SoundQuality]);
+        assert!(xm3.noise_optimizer);
         assert_eq!(xm3.auto_off.first(), Some(&AutoOff::Minutes(5)));
         assert_eq!(xm3.modes.len(), 4);
         assert!(!xm3.power_off);
@@ -392,6 +504,9 @@ mod tests {
         assert!(linkbuds.modes.is_empty() && linkbuds.ambient.is_none());
         assert_eq!(linkbuds.battery, BatteryLayout::Earbuds);
         assert!(linkbuds.speak_to_chat_options && !linkbuds.power_off);
+        // Nothing to switch by touch, either.
+        assert!(!linkbuds.touch_functions.contains(&TouchFunction::NoiseControl));
+        assert!(!profile_for("WF-1000XM5").device("WF-1000XM5").features.contains(&Feature::VoicePrompts));
         assert_eq!(profile_for("WI-C100").device("WI-C100").battery, BatteryLayout::Single);
     }
 }

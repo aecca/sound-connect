@@ -128,6 +128,9 @@ impl BoseDriver {
             speak_to_chat_options: false,
             equalizer: None,
             power_off: false,
+            touch_functions: Vec::new(),
+            quick_access: Vec::new(),
+            noise_optimizer: false,
         };
         // These go out after the other start-up reads.
         if self.device.features.contains(&Feature::ActionButtonNoiseCancelling) {

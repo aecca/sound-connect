@@ -11,7 +11,10 @@
 
 use super::Protocol;
 use super::frame::kind;
-use crate::device::{AutoOff, Battery, ConnectedDevice, ListeningMode, NoiseButton, SpeakToChatEnd, VoiceSensitivity};
+use crate::device::{
+    AutoOff, Battery, ConnectedDevice, ListeningMode, NoiseButton, QuickAccess, SpeakToChatEnd, TouchFunction,
+    VoiceSensitivity,
+};
 use crate::equalizer::{EqBands, EqLayout, EqPreset, Equalizer};
 
 /// How a headset lays out its noise-control message: with wind noise
@@ -106,6 +109,31 @@ pub(super) enum Request {
     /// headset writes it: "AA:BB:CC:DD:EE:FF".
     PlayFrom([u8; 17]),
     PowerOff,
+    /// Spoken announcements (Sony's voice guidance), in the second table.
+    VoicePrompts,
+    SetVoicePrompts(bool),
+    /// The ear cup's touch panel.
+    TouchSensor,
+    SetTouchSensor(bool),
+    /// Sound quality rather than a steadier connection.
+    SoundQuality,
+    SetSoundQuality(bool),
+    /// What each earbud does when touched.
+    TouchFunctions,
+    /// Both earbuds' functions go together. Noise control's code depends on
+    /// the model, see [`touch_noise_control`].
+    SetTouchFunctions {
+        left: TouchFunction,
+        right: TouchFunction,
+        noise_control: u8,
+    },
+    QuickAccess,
+    SetQuickAccess {
+        double_tap: QuickAccess,
+        triple_tap: QuickAccess,
+    },
+    /// Starts tuning noise cancelling, which only the older protocol has.
+    OptimizeNoiseCancelling,
 }
 
 /// What the headset sent.
@@ -139,6 +167,19 @@ pub(super) enum Reply {
     /// The headset answered a [`Request::PlayFrom`], whether or not it could
     /// switch (it can't during a call, for one).
     PlayedFrom,
+    VoicePrompts(bool),
+    TouchSensor(bool),
+    SoundQuality(bool),
+    TouchFunctions {
+        left: TouchFunction,
+        right: TouchFunction,
+    },
+    QuickAccess {
+        double_tap: QuickAccess,
+        triple_tap: QuickAccess,
+    },
+    /// Noise cancelling is being optimized, or no longer is.
+    Optimizing(bool),
 }
 
 /// Noise-control "inquired type" used by v2 headsets. 0x15 gets no reply on
@@ -168,6 +209,19 @@ const EQ_OFFSET: i8 = 10;
 /// Turning the headset off is opcode 0x24 with this type and the value 0x01,
 /// as acouplet (MIT) sends it.
 const POWER_OFF: u8 = 0x03;
+/// What each earbud does when touched, and Quick Access, among the system
+/// settings, per Gadgetbridge.
+const TOUCH_FUNCTIONS: u8 = 0x03;
+const QUICK_ACCESS: u8 = 0x0d;
+/// Two values follow: left and right, or double and triple tap.
+const PAIR: u8 = 0x02;
+/// The touch panel, among the touch settings (0xd6..0xd9).
+const TOUCH_SENSOR: u8 = 0xd2;
+/// Sound quality over a steadier connection, among the audio settings next
+/// to DSEE. Its value is inverted: 0x00 means sound quality.
+const SOUND_QUALITY: u8 = 0x02;
+/// Voice prompts' switch, in the second table. Inverted too.
+const VOICE_PROMPTS: u8 = 0x01;
 /// Battery "inquired types".
 const BATTERY_SINGLE: u8 = 0x00;
 const BATTERY_EARBUDS: u8 = 0x09;
@@ -185,13 +239,18 @@ impl Request {
     /// The command table it's in, as a frame's kind.
     pub fn kind(&self) -> u8 {
         match self {
-            Self::Table2Functions | Self::ConnectedDevices(_) | Self::PlayFrom(_) => kind::COMMAND_2,
+            Self::Table2Functions
+            | Self::ConnectedDevices(_)
+            | Self::PlayFrom(_)
+            | Self::VoicePrompts
+            | Self::SetVoicePrompts(_) => kind::COMMAND_2,
             _ => kind::COMMAND,
         }
     }
 
-    pub fn payload(&self) -> Vec<u8> {
-        match self {
+    /// Its payload, or `None` for one only the older protocol has.
+    pub fn payload(&self) -> Option<Vec<u8>> {
+        let payload = match self {
             Self::Init => vec![0x00, 0x00],
             Self::FirmwareVersion => vec![0x04, 0x02],
             Self::Battery => vec![0x22, BATTERY_SINGLE],
@@ -232,8 +291,61 @@ impl Request {
             Self::ConnectedDevices(list) => vec![0x36, device_list_code(*list)],
             Self::PlayFrom(address) => [&[0x3c, PLAYBACK_DEVICE][..], address].concat(),
             Self::PowerOff => vec![0x24, POWER_OFF, 0x01],
-        }
+            Self::VoicePrompts => vec![0x46, VOICE_PROMPTS],
+            Self::SetVoicePrompts(on) => vec![0x48, VOICE_PROMPTS, u8::from(!on)],
+            Self::TouchSensor => vec![0xd6, TOUCH_SENSOR],
+            Self::SetTouchSensor(on) => vec![0xd8, TOUCH_SENSOR, 0x00, u8::from(!on)],
+            Self::SoundQuality => vec![0xe6, SOUND_QUALITY],
+            Self::SetSoundQuality(on) => vec![0xe8, SOUND_QUALITY, u8::from(!on)],
+            Self::TouchFunctions => vec![0xf6, TOUCH_FUNCTIONS],
+            Self::SetTouchFunctions { left, right, noise_control } => {
+                let code = |function| touch_function_code(function, *noise_control);
+                vec![0xf8, TOUCH_FUNCTIONS, PAIR, code(*left), code(*right)]
+            }
+            Self::QuickAccess => vec![0xf6, QUICK_ACCESS],
+            Self::SetQuickAccess { double_tap, triple_tap } => {
+                vec![0xf8, QUICK_ACCESS, PAIR, quick_access_code(*double_tap), quick_access_code(*triple_tap)]
+            }
+            Self::OptimizeNoiseCancelling => return None,
+        };
+        Some(payload)
     }
+}
+
+/// How noise control is written among a model's touch functions: as
+/// [`TOUCH_NOISE_CONTROL_ALT`] on those with wind noise reduction or without
+/// noise cancelling, as Gadgetbridge writes it in this protocol. Both are read
+/// back.
+pub(super) fn touch_noise_control(wind_reduction: bool, noise_cancelling: bool) -> u8 {
+    if wind_reduction || !noise_cancelling { TOUCH_NOISE_CONTROL_ALT } else { TOUCH_NOISE_CONTROL }
+}
+
+/// Touch functions' codes, the same in both protocols but for noise control.
+pub(super) const TOUCH_NOISE_CONTROL: u8 = 0x00;
+const TOUCH_NOISE_CONTROL_ALT: u8 = 0x35;
+const TOUCH_CODES: [(TouchFunction, u8); 3] =
+    [(TouchFunction::Playback, 0x20), (TouchFunction::Volume, 0x10), (TouchFunction::Nothing, 0xff)];
+
+pub(super) fn touch_function_code(function: TouchFunction, noise_control: u8) -> u8 {
+    TOUCH_CODES.iter().find(|(known, _)| *known == function).map_or(noise_control, |&(_, code)| code)
+}
+
+pub(super) fn touch_function(code: u8) -> Option<TouchFunction> {
+    match code {
+        TOUCH_NOISE_CONTROL | TOUCH_NOISE_CONTROL_ALT => Some(TouchFunction::NoiseControl),
+        code => TOUCH_CODES.iter().find(|(_, known)| *known == code).map(|&(function, _)| function),
+    }
+}
+
+fn quick_access_code(choice: QuickAccess) -> u8 {
+    match choice {
+        QuickAccess::Nothing => 0x00,
+        QuickAccess::Spotify => 0x01,
+    }
+}
+
+fn quick_access(code: u8) -> Option<QuickAccess> {
+    QuickAccess::ALL.into_iter().find(|&choice| quick_access_code(choice) == code)
 }
 
 /// How a headset lists its devices, from the second-table functions it has.
@@ -445,6 +557,14 @@ pub(super) fn parse(p: &[u8]) -> Option<Reply> {
             Some(Reply::Equalizer(Equalizer { preset: preset_from_code(p[2]), bands: EqBands::Ten(bands) }))
         }
         0xe7 | 0xe9 if p.len() >= 3 && p[1] == 0x01 => Some(Reply::Dsee(p[2] == 0x01)),
+        0xe7 | 0xe9 if p.len() == 3 && p[1] == SOUND_QUALITY => Some(Reply::SoundQuality(p[2] == 0x00)),
+        0xd7 | 0xd9 if p.len() == 4 && p[1] == TOUCH_SENSOR => Some(Reply::TouchSensor(p[3] == 0x00)),
+        0xf7 | 0xf9 if p.len() == 5 && p[1] == TOUCH_FUNCTIONS && p[2] == PAIR => {
+            Some(Reply::TouchFunctions { left: touch_function(p[3])?, right: touch_function(p[4])? })
+        }
+        0xf7 | 0xf9 if p.len() == 5 && p[1] == QUICK_ACCESS && p[2] == PAIR => {
+            Some(Reply::QuickAccess { double_tap: quick_access(p[3])?, triple_tap: quick_access(p[4])? })
+        }
         _ => None,
     }
 }
@@ -463,6 +583,7 @@ pub(super) fn parse_table_2(p: &[u8]) -> Option<Reply> {
             connected_devices(&p[2..], p[1] == 0x02).map(Reply::ConnectedDevices)
         }
         0x3d if p.len() >= 2 && p[1] == PLAYBACK_DEVICE => Some(Reply::PlayedFrom),
+        0x47 | 0x49 if p.len() >= 3 && p[1] == VOICE_PROMPTS => Some(Reply::VoicePrompts(p[2] == 0x00)),
         _ => None,
     }
 }
@@ -509,6 +630,10 @@ fn noise_mode(on: u8, ambient: u8, wind: Option<u8>) -> ListeningMode {
 mod tests {
     use super::*;
 
+    fn sent(request: Request) -> Vec<u8> {
+        request.payload().expect("the newer protocol has this request")
+    }
+
     fn noise(mode: ListeningMode, focus_on_voice: bool, ambient_level: u8) -> NoiseControl {
         NoiseControl { mode, focus_on_voice, ambient_level, layout: NoiseLayout::Standard }
     }
@@ -540,17 +665,17 @@ mod tests {
     #[test]
     fn encodes_noise_control_changes() {
         let nc = noise(ListeningMode::NoiseCancelling, false, 12);
-        assert_eq!(Request::SetNoiseControl(nc).payload(), [0x68, 0x17, 0x01, 1, 0, 0, 12]);
+        assert_eq!(sent(Request::SetNoiseControl(nc)), [0x68, 0x17, 0x01, 1, 0, 0, 12]);
         let ambient = noise(ListeningMode::Ambient, true, 20);
-        assert_eq!(Request::SetNoiseControl(ambient).payload(), [0x68, 0x17, 0x01, 1, 1, 1, 20]);
+        assert_eq!(sent(Request::SetNoiseControl(ambient)), [0x68, 0x17, 0x01, 1, 1, 1, 20]);
         let off = noise(ListeningMode::Off, false, 0);
-        assert_eq!(Request::SetNoiseControl(off).payload(), [0x68, 0x17, 0x01, 0, 0, 0, 1]);
+        assert_eq!(sent(Request::SetNoiseControl(off)), [0x68, 0x17, 0x01, 0, 0, 0, 1]);
     }
 
     #[test]
     fn noise_control_round_trips_through_its_notification() {
         let nc = noise(ListeningMode::Ambient, true, 7);
-        let mut notify = Request::SetNoiseControl(nc).payload();
+        let mut notify = sent(Request::SetNoiseControl(nc));
         notify[0] = 0x69;
         assert_eq!(parse(&notify), Some(Reply::NoiseControl(nc)));
     }
@@ -563,8 +688,8 @@ mod tests {
         assert_eq!((nc.mode, nc.layout), (ListeningMode::WindReduction, NoiseLayout::WithWind));
 
         let to_ambient = NoiseControl { mode: ListeningMode::Ambient, focus_on_voice: true, ..nc };
-        assert_eq!(Request::SetNoiseControl(to_ambient).payload(), [0x68, 0x17, 0x01, 1, 1, 0x02, 1, 20]);
-        assert_eq!(Request::SetNoiseControl(nc).payload(), [0x68, 0x17, 0x01, 1, 0, 0x03, 0, 20]);
+        assert_eq!(sent(Request::SetNoiseControl(to_ambient)), [0x68, 0x17, 0x01, 1, 1, 0x02, 1, 20]);
+        assert_eq!(sent(Request::SetNoiseControl(nc)), [0x68, 0x17, 0x01, 1, 0, 0x03, 0, 20]);
     }
 
     // Earbud layouts, per Gadgetbridge and Sony Device Center.
@@ -577,17 +702,17 @@ mod tests {
         );
         assert_eq!(parse(&[0x25, 0x09, 0, 0, 60, 0]), Some(Reply::EarbudBattery { left: None, right: level(60) }));
         assert_eq!(parse(&[0x23, 0x0a, 40, 1]), Some(Reply::CaseBattery(Battery { level: 40, charging: true })));
-        assert_eq!(Request::EarbudBattery(EarbudBattery::Dual).payload(), [0x22, 0x09]);
-        assert_eq!(Request::CaseBattery.payload(), [0x22, 0x0a]);
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual)), [0x22, 0x09]);
+        assert_eq!(sent(Request::CaseBattery), [0x22, 0x0a]);
         // The WF-C series' type.
-        assert_eq!(Request::EarbudBattery(EarbudBattery::Dual2).payload(), [0x22, 0x01]);
+        assert_eq!(sent(Request::EarbudBattery(EarbudBattery::Dual2)), [0x22, 0x01]);
         assert_eq!(parse(&[0x25, 0x01, 55, 0, 0, 0]), Some(Reply::EarbudBattery { left: level(55), right: None }));
     }
 
     #[test]
     fn speak_to_chat_is_inverted_on_the_wire() {
-        assert_eq!(Request::SetSpeakToChat(true).payload(), [0xf8, 0x0c, 0x00, 0x01]);
-        assert_eq!(Request::SetSpeakToChat(false).payload(), [0xf8, 0x0c, 0x01, 0x01]);
+        assert_eq!(sent(Request::SetSpeakToChat(true)), [0xf8, 0x0c, 0x00, 0x01]);
+        assert_eq!(sent(Request::SetSpeakToChat(false)), [0xf8, 0x0c, 0x01, 0x01]);
         assert_eq!(parse(&[0xf7, 0x0c, 0x00, 0x01]), Some(Reply::SpeakToChat(true)));
         assert_eq!(parse(&[0xf9, 0x0c, 0x01, 0x01]), Some(Reply::SpeakToChat(false)));
         // Other system settings share these opcodes.
@@ -605,10 +730,10 @@ mod tests {
         assert_eq!(parse(&[0xfd, 0x0c, 0x02, 0x03]), options(VoiceSensitivity::Low, SpeakToChatEnd::Never));
         // The same opcodes carry other settings.
         assert_eq!(parse(&[0xfb, 0x03, 0x00, 0x00]), None);
-        assert_eq!(Request::SpeakToChatOptions.payload(), [0xfa, 0x0c]);
+        assert_eq!(sent(Request::SpeakToChatOptions), [0xfa, 0x0c]);
         let high_long =
             ChatOptions { sensitivity: VoiceSensitivity::High, end: SpeakToChatEnd::Long, voice_focus: false };
-        assert_eq!(Request::SetSpeakToChatOptions(high_long).payload(), [0xfc, 0x0c, 0x01, 0x02]);
+        assert_eq!(sent(Request::SetSpeakToChatOptions(high_long)), [0xfc, 0x0c, 0x01, 0x02]);
     }
 
     // Replies captured from a WF-1000XM5 (firmware 6.1.0), from
@@ -617,9 +742,9 @@ mod tests {
     fn pause_when_taken_off_is_inverted_on_the_wire() {
         assert_eq!(parse(&[0xf7, 0x01, 0x00]), Some(Reply::PauseWhenTakenOff(true)));
         assert_eq!(parse(&[0xf9, 0x01, 0x01]), Some(Reply::PauseWhenTakenOff(false)));
-        assert_eq!(Request::PauseWhenTakenOff.payload(), [0xf6, 0x01]);
-        assert_eq!(Request::SetPauseWhenTakenOff(true).payload(), [0xf8, 0x01, 0x00]);
-        assert_eq!(Request::SetPauseWhenTakenOff(false).payload(), [0xf8, 0x01, 0x01]);
+        assert_eq!(sent(Request::PauseWhenTakenOff), [0xf6, 0x01]);
+        assert_eq!(sent(Request::SetPauseWhenTakenOff(true)), [0xf8, 0x01, 0x00]);
+        assert_eq!(sent(Request::SetPauseWhenTakenOff(false)), [0xf8, 0x01, 0x01]);
     }
 
     #[test]
@@ -629,9 +754,9 @@ mod tests {
         // Timers aren't offered, but another app may have set one.
         assert_eq!(parse(&[0x27, 0x05, 0x01, 0x01]), Some(Reply::AutoOff(AutoOff::Minutes(30))));
         assert_eq!(parse(&[0x27, 0x05, 0x99, 0x00]), None);
-        assert_eq!(Request::AutoOff.payload(), [0x26, 0x05]);
-        assert_eq!(Request::SetAutoOff(AutoOff::WhenTakenOff).payload(), [0x28, 0x05, 0x10, 0x00]);
-        assert_eq!(Request::SetAutoOff(AutoOff::Never).payload(), [0x28, 0x05, 0x11, 0x00]);
+        assert_eq!(sent(Request::AutoOff), [0x26, 0x05]);
+        assert_eq!(sent(Request::SetAutoOff(AutoOff::WhenTakenOff)), [0x28, 0x05, 0x10, 0x00]);
+        assert_eq!(sent(Request::SetAutoOff(AutoOff::Never)), [0x28, 0x05, 0x11, 0x00]);
         assert_eq!(auto_off_choices(), [AutoOff::WhenTakenOff, AutoOff::Never]);
     }
 
@@ -647,8 +772,8 @@ mod tests {
     // Gadgetbridge has the same choice codes.
     #[test]
     fn encodes_and_parses_the_noise_control_button() {
-        assert_eq!(Request::NoiseButton.payload(), [0x66, 0x30]);
-        assert_eq!(Request::SetNoiseButton(NoiseButton::NoiseCancellingAmbient).payload(), [0x68, 0x30, 0x02]);
+        assert_eq!(sent(Request::NoiseButton), [0x66, 0x30]);
+        assert_eq!(sent(Request::SetNoiseButton(NoiseButton::NoiseCancellingAmbient)), [0x68, 0x30, 0x02]);
         assert_eq!(parse(&[0x67, 0x30, 0x01]), Some(Reply::NoiseButton(NoiseButton::NoiseCancellingAmbientOff)));
         assert_eq!(parse(&[0x69, 0x30, 0x04]), Some(Reply::NoiseButton(NoiseButton::AmbientOff)));
         // A button that does nothing isn't one of the choices.
@@ -658,11 +783,11 @@ mod tests {
     #[test]
     fn encodes_and_parses_the_five_band_equalizer() {
         assert_eq!(
-            Request::SetEqualizerPreset(EqLayout::FiveBands, EqPreset::BassBoost).payload(),
+            sent(Request::SetEqualizerPreset(EqLayout::FiveBands, EqPreset::BassBoost)),
             [0x58, 0x00, 0x16, 0x00]
         );
         let bands = EqBands::Five { clear_bass: 3, bands: [-10, -1, 0, 1, 12] };
-        assert_eq!(Request::SetEqualizerBands(bands).payload(), [0x58, 0x00, 0xa0, 0x06, 13, 0, 9, 10, 11, 20]);
+        assert_eq!(sent(Request::SetEqualizerBands(bands)), [0x58, 0x00, 0xa0, 0x06, 13, 0, 9, 10, 11, 20]);
         assert_eq!(
             parse(&[0x59, 0x00, 0xa0, 0x06, 13, 0, 9, 10, 11, 20]),
             Some(Reply::Equalizer(Equalizer {
@@ -677,12 +802,9 @@ mod tests {
     // WH-1000XM6 layout, per Sony Device Center (issue #10).
     #[test]
     fn encodes_and_parses_the_ten_band_equalizer() {
-        assert_eq!(Request::Equalizer(EqLayout::TenBands).payload(), [0x56, 0x04]);
+        assert_eq!(sent(Request::Equalizer(EqLayout::TenBands)), [0x56, 0x04]);
         let bands = EqBands::Ten([0, 1, 2, 3, 4, 5, 6, 7, 8, 20]);
-        assert_eq!(
-            Request::SetEqualizerBands(bands).payload(),
-            [0x58, 0x04, 0xa0, 0x0a, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12]
-        );
+        assert_eq!(sent(Request::SetEqualizerBands(bands)), [0x58, 0x04, 0xa0, 0x0a, 0, 1, 2, 3, 4, 5, 6, 7, 8, 12]);
         assert_eq!(
             parse(&[0x57, 0x04, 0x10, 0x0a, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6]),
             Some(Reply::Equalizer(Equalizer { preset: EqPreset::Bright, bands: EqBands::Ten([6; 10]) }))
@@ -700,7 +822,7 @@ mod tests {
 
     #[test]
     fn encodes_and_parses_dsee() {
-        assert_eq!(Request::SetDsee(true).payload(), [0xe8, 0x01, 0x01]);
+        assert_eq!(sent(Request::SetDsee(true)), [0xe8, 0x01, 0x01]);
         assert_eq!(parse(&[0xe9, 0x01, 0x01]), Some(Reply::Dsee(true)));
     }
 
@@ -765,16 +887,65 @@ mod tests {
     fn switches_which_device_plays() {
         let request = Request::PlayFrom(*b"AA:BB:CC:DD:EE:FF");
         assert_eq!(request.kind(), kind::COMMAND_2);
-        assert_eq!(request.payload(), [&[0x3c, 0x01][..], b"AA:BB:CC:DD:EE:FF"].concat());
-        assert_eq!(Request::ConnectedDevices(DeviceList::WithClass).payload(), [0x36, 0x02]);
+        assert_eq!(sent(request), [&[0x3c, 0x01][..], b"AA:BB:CC:DD:EE:FF"].concat());
+        assert_eq!(sent(Request::ConnectedDevices(DeviceList::WithClass)), [0x36, 0x02]);
         assert_eq!(Request::Battery.kind(), kind::COMMAND);
         assert_eq!(parse_table_2(&[0x3d, 0x01, 0x02]), Some(Reply::PlayedFrom));
+    }
+
+    // Layouts per Gadgetbridge, whose users change these on the WH-1000XM5,
+    // LinkBuds S and WF-1000XM4.
+    #[test]
+    fn encodes_and_parses_the_newer_settings() {
+        assert_eq!(Request::VoicePrompts.kind(), kind::COMMAND_2);
+        assert_eq!(sent(Request::VoicePrompts), [0x46, 0x01]);
+        // Inverted, like Speak-to-Chat.
+        assert_eq!(sent(Request::SetVoicePrompts(true)), [0x48, 0x01, 0x00]);
+        assert_eq!(parse_table_2(&[0x47, 0x01, 0x00, 0x00]), Some(Reply::VoicePrompts(true)));
+        assert_eq!(parse_table_2(&[0x49, 0x01, 0x01, 0x00]), Some(Reply::VoicePrompts(false)));
+
+        assert_eq!(sent(Request::SetTouchSensor(false)), [0xd8, 0xd2, 0x00, 0x01]);
+        assert_eq!(parse(&[0xd7, 0xd2, 0x00, 0x00]), Some(Reply::TouchSensor(true)));
+
+        assert_eq!(sent(Request::SetSoundQuality(true)), [0xe8, 0x02, 0x00]);
+        assert_eq!(parse(&[0xe9, 0x02, 0x01]), Some(Reply::SoundQuality(false)));
+        // DSEE shares the opcodes.
+        assert_eq!(parse(&[0xe9, 0x01, 0x01]), Some(Reply::Dsee(true)));
+        assert_eq!(Request::OptimizeNoiseCancelling.payload(), None);
+    }
+
+    #[test]
+    fn encodes_and_parses_touch_functions_and_quick_access() {
+        use QuickAccess::{Nothing, Spotify};
+        let touch = |noise_control| Request::SetTouchFunctions {
+            left: TouchFunction::NoiseControl,
+            right: TouchFunction::Volume,
+            noise_control,
+        };
+        // Models with wind noise reduction write noise control as 0x35.
+        assert_eq!(sent(touch(touch_noise_control(true, true))), [0xf8, 0x03, 0x02, 0x35, 0x10]);
+        assert_eq!(sent(touch(touch_noise_control(false, true))), [0xf8, 0x03, 0x02, 0x00, 0x10]);
+        assert_eq!(touch_noise_control(false, false), 0x35);
+        assert_eq!(
+            parse(&[0xf9, 0x03, 0x02, 0x35, 0xff]),
+            Some(Reply::TouchFunctions { left: TouchFunction::NoiseControl, right: TouchFunction::Nothing })
+        );
+        // Pausing when taken off shares the opcodes.
+        assert_eq!(parse(&[0xf7, 0x01, 0x00]), Some(Reply::PauseWhenTakenOff(true)));
+
+        assert_eq!(sent(Request::QuickAccess), [0xf6, 0x0d]);
+        let quick = Request::SetQuickAccess { double_tap: Spotify, triple_tap: Nothing };
+        assert_eq!(sent(quick), [0xf8, 0x0d, 0x02, 0x01, 0x00]);
+        assert_eq!(
+            parse(&[0xf7, 0x0d, 0x02, 0x00, 0x01]),
+            Some(Reply::QuickAccess { double_tap: Nothing, triple_tap: Spotify })
+        );
     }
 
     #[test]
     fn turns_the_headset_off() {
         assert_eq!(Request::PowerOff.kind(), kind::COMMAND);
-        assert_eq!(Request::PowerOff.payload(), [0x24, 0x03, 0x01]);
+        assert_eq!(sent(Request::PowerOff), [0x24, 0x03, 0x01]);
     }
 
     #[test]

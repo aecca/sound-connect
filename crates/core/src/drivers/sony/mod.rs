@@ -10,11 +10,11 @@ mod session;
 
 use std::time::Instant;
 
-use command::{ChatOptions, DeviceList, NoiseControl, Reply, Request, device_list};
+use command::{ChatOptions, DeviceList, NoiseControl, Reply, Request, device_list, touch_noise_control};
 use profile::{Profile, profile_for};
 use session::Session;
 
-use crate::device::{Device, Feature, Setting, Update};
+use crate::device::{Device, Earbud, Feature, QuickAccess, Setting, Tap, TouchFunction, Update};
 use crate::driver::{Driver, Frame, Output};
 
 /// The control service of v2 headsets.
@@ -45,8 +45,11 @@ pub struct SonyDriver {
     /// Sony takes the whole noise-control state in each change, so the last
     /// one the headset reported is kept to build the next.
     noise: Option<NoiseControl>,
-    /// Likewise for Speak-to-Chat's options.
+    /// Likewise for Speak-to-Chat's options, what the earbuds do when touched
+    /// (left, right) and Quick Access (double tap, triple tap).
     chat: Option<ChatOptions>,
+    touch: Option<(TouchFunction, TouchFunction)>,
+    quick_access: Option<(QuickAccess, QuickAccess)>,
     /// How the headset lists the devices it's connected to, once it's said it can.
     devices: Option<DeviceList>,
 }
@@ -61,6 +64,8 @@ impl SonyDriver {
             session: Session::new(protocol),
             noise: None,
             chat: None,
+            touch: None,
+            quick_access: None,
             devices: None,
         }
     }
@@ -88,6 +93,33 @@ impl SonyDriver {
         }
         self.chat = Some(chat);
         self.session.request(Request::SetSpeakToChatOptions(chat), now)
+    }
+
+    fn change_touch(&mut self, now: Instant, earbud: Earbud, function: TouchFunction) -> Vec<Frame> {
+        let Some((mut left, mut right)) = self.touch else { return Vec::new() };
+        match earbud {
+            Earbud::Left => left = function,
+            Earbud::Right => right = function,
+        }
+        if self.touch == Some((left, right)) {
+            return Vec::new();
+        }
+        self.touch = Some((left, right));
+        let noise_control = touch_noise_control(self.profile.wind_reduction, self.profile.noise_cancelling);
+        self.session.request(Request::SetTouchFunctions { left, right, noise_control }, now)
+    }
+
+    fn change_quick_access(&mut self, now: Instant, tap: Tap, choice: QuickAccess) -> Vec<Frame> {
+        let Some((mut double_tap, mut triple_tap)) = self.quick_access else { return Vec::new() };
+        match tap {
+            Tap::Double => double_tap = choice,
+            Tap::Triple => triple_tap = choice,
+        }
+        if self.quick_access == Some((double_tap, triple_tap)) {
+            return Vec::new();
+        }
+        self.quick_access = Some((double_tap, triple_tap));
+        self.session.request(Request::SetQuickAccess { double_tap, triple_tap }, now)
     }
 
     /// What to show for a reply, and anything to ask the headset because of it.
@@ -143,6 +175,18 @@ impl SonyDriver {
             Reply::AutoOff(auto_off) => vec![Update::AutoOff(auto_off)],
             Reply::NoiseButton(choice) => vec![Update::NoiseButton(choice)],
             Reply::ConnectedDevices(devices) => vec![Update::ConnectedDevices(devices)],
+            Reply::VoicePrompts(on) => vec![Update::Feature(Feature::VoicePrompts, on)],
+            Reply::TouchSensor(on) => vec![Update::Feature(Feature::TouchControls, on)],
+            Reply::SoundQuality(on) => vec![Update::Feature(Feature::SoundQuality, on)],
+            Reply::TouchFunctions { left, right } => {
+                self.touch = Some((left, right));
+                vec![Update::TouchFunctions { left, right }]
+            }
+            Reply::QuickAccess { double_tap, triple_tap } => {
+                self.quick_access = Some((double_tap, triple_tap));
+                vec![Update::QuickAccess { double_tap, triple_tap }]
+            }
+            Reply::Optimizing(on) => vec![Update::OptimizingNoiseCancelling(on)],
         }
     }
 }
@@ -186,6 +230,24 @@ impl Driver for SonyDriver {
             Setting::Feature(Feature::Dsee, on) if self.profile.dsee => self.session.request(Request::SetDsee(on), now),
             Setting::Feature(Feature::PauseWhenTakenOff, on) if self.profile.wear_sensor => {
                 self.session.request(Request::SetPauseWhenTakenOff(on), now)
+            }
+            Setting::Feature(Feature::VoicePrompts, on) if self.profile.voice_prompts => {
+                self.session.request(Request::SetVoicePrompts(on), now)
+            }
+            Setting::Feature(Feature::TouchControls, on) if self.profile.touch_sensor => {
+                self.session.request(Request::SetTouchSensor(on), now)
+            }
+            Setting::Feature(Feature::SoundQuality, on) if self.profile.sound_quality => {
+                self.session.request(Request::SetSoundQuality(on), now)
+            }
+            Setting::TouchFunction(earbud, function) if self.device.touch_functions.contains(&function) => {
+                self.change_touch(now, earbud, function)
+            }
+            Setting::QuickAccess(tap, choice) if self.device.quick_access.contains(&choice) => {
+                self.change_quick_access(now, tap, choice)
+            }
+            Setting::OptimizeNoiseCancelling if self.device.noise_optimizer => {
+                self.session.request(Request::OptimizeNoiseCancelling, now)
             }
             Setting::AutoOff(auto_off) if self.device.auto_off.contains(&auto_off) => {
                 self.session.request(Request::SetAutoOff(auto_off), now)
@@ -285,8 +347,9 @@ mod tests {
         let now = Instant::now();
         let mut driver = SonyDriver::new("WH-CH720N", Protocol::V2);
         assert!(driver.set(Setting::Feature(Feature::SpeakToChat, true), now).is_empty());
-        assert!(driver.set(Setting::Feature(Feature::VoicePrompts, true), now).is_empty());
+        assert!(driver.set(Setting::Feature(Feature::TouchControls, true), now).is_empty());
         assert!(driver.set(Setting::Feature(Feature::PauseWhenTakenOff, true), now).is_empty());
+        assert!(driver.set(Setting::OptimizeNoiseCancelling, now).is_empty());
         assert!(driver.set(Setting::AutoOff(AutoOff::Never), now).is_empty());
         assert!(driver.set(Setting::NoiseButton(NoiseButton::AmbientOff), now).is_empty());
     }
@@ -432,6 +495,32 @@ mod tests {
         assert!(driver.set(Setting::AutoOff(AutoOff::WhenTakenOff), now).is_empty());
         // Gadgetbridge doesn't turn it off from the phone.
         assert!(driver.set(Setting::PowerOff, now).is_empty());
+    }
+
+    #[test]
+    fn changes_what_each_earbud_does_when_touched() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WF-1000XM5", Protocol::V2);
+        // Nothing to build on until the headset has reported both.
+        assert!(driver.set(Setting::TouchFunction(Earbud::Left, TouchFunction::Volume), now).is_empty());
+
+        let output = headset_says(&mut driver, &[0xf7, 0x03, 0x02, 0x35, 0x20], now);
+        let (left, right) = (TouchFunction::NoiseControl, TouchFunction::Playback);
+        assert_eq!(output.updates, [Update::TouchFunctions { left, right }]);
+        // The WF-1000XM5 has wind noise reduction, so noise control is 0x35.
+        let frames = driver.set(Setting::TouchFunction(Earbud::Right, TouchFunction::NoiseControl), now);
+        assert_eq!(frames, [Message::command(1, vec![0xf8, 0x03, 0x02, 0x35, 0x35]).encode()]);
+        // It has no Quick Access.
+        assert!(driver.set(Setting::QuickAccess(Tap::Double, QuickAccess::Spotify), now).is_empty());
+    }
+
+    #[test]
+    fn changes_quick_access_taps_together() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WH-1000XM5", Protocol::V2);
+        headset_says(&mut driver, &[0xf9, 0x0d, 0x02, 0x00, 0x00], now);
+        let frames = driver.set(Setting::QuickAccess(Tap::Triple, QuickAccess::Spotify), now);
+        assert_eq!(frames, [Message::command(1, vec![0xf8, 0x0d, 0x02, 0x00, 0x01]).encode()]);
     }
 
     #[test]
