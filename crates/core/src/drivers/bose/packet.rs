@@ -6,7 +6,8 @@
 //!
 //! The low four bits of `flags` are the operator. Layouts follow based-connect
 //! (GPL-3.0; only its protocol facts are used here) and bosectl (MIT), which
-//! checked them against a QuietComfort 35 on firmware 4.8.1.
+//! checked them against a QuietComfort 35 on firmware 4.8.1, and the newer
+//! models against the hardware its users reported from.
 
 /// A function of the headset: a block and a function within it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,10 @@ impl Function {
     pub const VOICE_PROMPTS: Self = Self { block: 1, id: 3 };
     /// Minutes before turning off when unused; 0 means never.
     pub const AUTO_OFF: Self = Self { block: 1, id: 4 };
+    /// Noise cancelling in steps, on the Noise Cancelling Headphones 700: the
+    /// number of steps, the current one and flags. Step 0 cancels the most
+    /// noise, the last lets in the most outside sound.
+    pub const NOISE_STEPS: Self = Self { block: 1, id: 5 };
     /// Noise cancelling ("active noise reduction") level.
     pub const NOISE_CANCELLING: Self = Self { block: 1, id: 6 };
     /// What a button does: the button, the press and the action, then which
@@ -43,6 +48,11 @@ impl Function {
     /// A paired device, asked for by its address: the address again, its
     /// state, two bytes nobody has worked out, then its name.
     pub const DEVICE_INFO: Self = Self { block: 4, id: 5 };
+    /// Which blocks the headset reports changes in by itself.
+    pub const NOTIFICATIONS: Self = Self { block: 9, id: 2 };
+    /// The current audio mode, by its index; started with the index and
+    /// whether to announce it.
+    pub const AUDIO_MODE: Self = Self { block: 31, id: 3 };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
