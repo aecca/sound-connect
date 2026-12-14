@@ -156,7 +156,6 @@ pub enum AutoOff {
 pub struct Device {
     pub brand: Brand,
     pub model: String,
-    pub tested: bool,
     pub battery: BatteryLayout,
     pub modes: Vec<Mode>,
     pub ambient: Option<Ambient>,
@@ -434,7 +433,6 @@ impl From<sc_core::Device> for Device {
         Self {
             brand: device.brand,
             model: device.model,
-            tested: device.tested,
             battery: device.battery,
             modes: device.modes.into_iter().map(|mode| Mode { mode: mode.mode, name: mode.name.to_owned() }).collect(),
             ambient: device.ambient.map(|ambient| Ambient {
