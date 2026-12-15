@@ -41,6 +41,7 @@ bundle() { # <binary> <bundle path> <bundle id> <display name> [URL scheme it op
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSAudioCaptureUsageDescription</key><string>Sound Lab processes your Mac's audio (equalizer, bass, pitch, loudness) before it reaches your headphones.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Sound Connect uses Bluetooth to read and change your headphone settings.</string>
   $urls
 </dict>
