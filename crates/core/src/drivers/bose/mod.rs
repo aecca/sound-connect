@@ -50,8 +50,6 @@ enum NoiseControl {
 struct Model {
     product_id: u16,
     name: &'static str,
-    /// Tried on real hardware by this project's users.
-    tested: bool,
     noise: NoiseControl,
     voice_prompts: bool,
     auto_off: bool,
@@ -72,7 +70,6 @@ struct Model {
 const QC35: Model = Model {
     product_id: 0x400c,
     name: "QuietComfort 35",
-    tested: false,
     noise: NoiseControl::Levels,
     voice_prompts: true,
     auto_off: true,
@@ -103,10 +100,9 @@ const fn ultra(product_id: u16, name: &'static str, earbuds: bool) -> Model {
     }
 }
 
-/// A user has tried a QuietComfort 35 II, its paired devices included.
 const MODELS: [Model; 9] = [
     QC35,
-    Model { product_id: 0x4020, name: "QuietComfort 35 II", tested: true, action_button: true, ..QC35 },
+    Model { product_id: 0x4020, name: "QuietComfort 35 II", action_button: true, ..QC35 },
     // It answers changes only once asked to report them, per bosectl.
     Model { notifications: true, ..newer(0x4024, "Noise Cancelling Headphones 700", NoiseControl::Steps, false) },
     newer(0x4039, "QuietComfort 45", NoiseControl::AudioModes, true),
@@ -205,7 +201,6 @@ impl Model {
         Device {
             brand: Brand::Bose,
             model: self.name.to_owned(),
-            tested: self.tested,
             battery: if self.earbuds { BatteryLayout::Earbuds } else { BatteryLayout::Single },
             modes,
             ambient,
@@ -605,7 +600,6 @@ mod tests {
         let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x20, 0x02]), now);
         let [Update::Device(device)] = &output.updates[..] else { panic!("{:?}", output.updates) };
         assert_eq!(device.model, "QuietComfort 35 II");
-        assert!(device.tested);
         assert_eq!(device.features, [Feature::VoicePrompts, Feature::ActionButtonNoiseCancelling]);
     }
 
@@ -618,7 +612,6 @@ mod tests {
         let output = driver.receive(&status(Function::PRODUCT, &[0x40, 0x0c, 0x00]), now);
         let [Update::Device(device)] = &output.updates[..] else { panic!("{:?}", output.updates) };
         assert_eq!(device.features, [Feature::VoicePrompts]);
-        assert!(!device.tested);
         assert!(driver.set(Setting::Feature(Feature::ActionButtonNoiseCancelling, true), now).is_empty());
     }
 
@@ -836,7 +829,7 @@ mod tests {
         let (_, device, _) = newer_model([0x40, 0x2f], now);
         assert_eq!(device.model, "QuietComfort Earbuds");
         assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
-        assert!(!device.tested && !device.power_off);
+        assert!(!device.power_off);
         let (_, device, _) = newer_model([0x40, 0x75], now);
         assert_eq!(device.model, "QuietComfort Headphones");
     }

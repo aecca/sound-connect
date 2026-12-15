@@ -27,8 +27,6 @@ impl Brand {
 pub struct Device {
     pub brand: Brand,
     pub model: String,
-    /// Confirmed working on real hardware.
-    pub tested: bool,
     pub battery: BatteryLayout,
     /// Listening modes, in the order the brand's own app lists them.
     pub modes: Vec<Mode>,
@@ -70,7 +68,6 @@ impl Device {
         Self {
             brand,
             model: model.into(),
-            tested: false,
             battery: BatteryLayout::Single,
             modes: Vec::new(),
             ambient: None,

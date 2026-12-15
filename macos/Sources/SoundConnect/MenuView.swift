@@ -700,9 +700,7 @@ private struct HeaderView: View {
         case .connecting: return "Connecting…"
         case .unsupported: return "Not supported yet"
         case .connected:
-            // Be upfront when this model's support hasn't been tried yet.
-            let untested = model.device.map { !$0.tested } == true ? "Untested model" : nil
-            return ["Connected", model.codec, untested]
+            return ["Connected", model.codec]
                 .compactMap { $0 }
                 .joined(separator: " · ")
         }

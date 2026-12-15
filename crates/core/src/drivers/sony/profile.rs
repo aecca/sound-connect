@@ -2,8 +2,7 @@
 //! and asks for the right things after connecting.
 //!
 //! Capabilities come from Sony Device Center's `DeviceProfileRegistry.cpp`
-//! (MIT) and Gadgetbridge's per-model coordinators. Only models marked
-//! `tested` have been tried on real hardware by this project.
+//! (MIT) and Gadgetbridge's per-model coordinators.
 
 use super::command::{EarbudBattery, Request, auto_off_choices, auto_off_timers};
 use crate::device::{
@@ -26,7 +25,6 @@ pub(super) enum Batteries {
 pub(super) struct Profile {
     /// The model's name, or "" when it isn't recognized.
     pub model: &'static str,
-    pub tested: bool,
     pub batteries: Batteries,
     pub noise_cancelling: bool,
     pub ambient_sound: bool,
@@ -60,7 +58,6 @@ pub(super) struct Profile {
 /// common v2 one. Anything they don't answer simply stays hidden.
 const UNKNOWN: Profile = Profile {
     model: "",
-    tested: false,
     batteries: Batteries::Single,
     noise_cancelling: true,
     ambient_sound: true,
@@ -147,10 +144,7 @@ use Name::{Contains, Is};
 
 /// The models and the names that identify them.
 const PROFILES: [(&[Name], Profile); 20] = [
-    (
-        &[Contains("WH-1000XM5")],
-        Profile { tested: true, quick_access: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) },
-    ),
+    (&[Contains("WH-1000XM5")], Profile { quick_access: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) }),
     // The older protocol has no setting for what the NC/AMB button switches
     // between. Gadgetbridge lists wind noise reduction for this model.
     (
@@ -265,7 +259,6 @@ impl Profile {
         Device {
             brand: Brand::Sony,
             model: if self.model.is_empty() { name.to_owned() } else { self.model.to_owned() },
-            tested: self.tested,
             battery: match self.batteries {
                 Batteries::Single => BatteryLayout::Single,
                 Batteries::Earbuds { .. } => BatteryLayout::Earbuds,
@@ -362,7 +355,6 @@ mod tests {
     #[test]
     fn recognizes_models_by_name() {
         assert_eq!(profile_for("WH-1000XM5").model, "WH-1000XM5");
-        assert!(profile_for("WH-1000XM5").tested);
         assert_eq!(profile_for("Andy's WF-1000XM5").batteries, EARBUDS);
         assert_eq!(profile_for("LinkBuds S").model, "LinkBuds S");
         assert_eq!(profile_for("wh-1000xm6").equalizer, Some(EqLayout::TenBands));
@@ -372,12 +364,6 @@ mod tests {
         assert_eq!(profile_for("LinkBuds").model, "LinkBuds");
         assert_eq!(profile_for("LinkBuds Fit"), UNKNOWN);
         assert_eq!(profile_for("WF-C700N").batteries, WF_C_EARBUDS);
-    }
-
-    #[test]
-    fn only_the_xm5_is_marked_tested() {
-        let tested: Vec<_> = PROFILES.iter().filter(|(_, p)| p.tested).map(|(_, p)| p.model).collect();
-        assert_eq!(tested, ["WH-1000XM5"]);
     }
 
     /// No model's names are taken by one listed before it.
@@ -476,14 +462,14 @@ mod tests {
         let xm4 = profile_for("WH-1000XM4").device("WH-1000XM4");
         assert_eq!(xm4.features, xm5.features);
         assert_eq!(xm4.modes.len(), 4);
-        assert!(xm4.noise_button.is_empty() && xm4.speak_to_chat_options && !xm4.tested);
+        assert!(xm4.noise_button.is_empty() && xm4.speak_to_chat_options);
         assert!(xm4.noise_optimizer && xm4.quick_access.is_empty());
 
         let wf = profile_for("WF-1000XM4").device("WF-1000XM4");
         assert_eq!(wf.touch_functions, TouchFunction::ALL);
 
         let unknown = profile_for("Sony Speaker").device("Sony Speaker");
-        assert_eq!((unknown.model.as_str(), unknown.tested), ("Sony Speaker", false));
+        assert_eq!(unknown.model, "Sony Speaker");
     }
 
     #[test]
