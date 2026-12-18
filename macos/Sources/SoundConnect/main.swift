@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model: model, updater: updater, calls: Calls(model: model), shortcut: ModeShortcut(model: model),
             batteryAlerts: BatteryAlerts(model: model), popUp: ModePopUp(model: model))
         updater.start()
+        // Sound Lab resumes at login and its shortcuts work right away. The
+        // shortcuts go in after Sound Connect's own, so ⌃⌥⌘N keeps working.
+        _ = SoundLabEngine.shared
+        SoundLabHotKeys.shared.install()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

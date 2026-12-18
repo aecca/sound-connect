@@ -33,6 +33,10 @@ final class StatusMenu: NSObject {
                 self?.close()
                 EqualizerWindow.show(model: model)
             },
+            openSoundLab: { [weak self] in
+                self?.close()
+                SoundLabWindow.show(model: model)
+            },
             powerOff: { [weak self] in
                 self?.close()
                 self?.confirmPowerOff()
