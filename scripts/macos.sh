@@ -144,7 +144,11 @@ case "${1:-run}" in
     bins=()
     for arch in arm64 x86_64; do
       swift build --package-path macos --disable-sandbox -c release --arch "$arch"
-      bins+=("$(swift build --package-path macos --disable-sandbox -c release --arch "$arch" --show-bin-path)/SoundConnect")
+      # Newer SwiftPM gives both architectures the same bin path, so the
+      # second build overwrites the first. Copy each binary aside first.
+      mkdir -p target/universal
+      cp "$(swift build --package-path macos --disable-sandbox -c release --arch "$arch" --show-bin-path)/SoundConnect" "target/universal/SoundConnect-$arch"
+      bins+=("target/universal/SoundConnect-$arch")
     done
     bin=target/universal/SoundConnect
     lipo -create -output "$bin" "${bins[@]}"
