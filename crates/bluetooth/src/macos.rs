@@ -17,9 +17,9 @@ use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_foundation::{NSArray, NSDate, NSDefaultRunLoopMode, NSRunLoop};
 use objc2_io_bluetooth::{
     IOBluetoothDevice, IOBluetoothRFCOMMChannel, IOBluetoothRFCOMMChannelDelegate, IOBluetoothSDPUUID,
-    kBluetoothDeviceClassMajorAudio,
+    SDPAttributeDeviceIdentificationRecord, SDPServiceClasses, kBluetoothDeviceClassMajorAudio,
 };
-use sc_core::{Driver, Frame, Output, SERVICES, channel_service, driver_for};
+use sc_core::{Driver, Frame, Output, SERVICES, channel_service, driver_for, fixed_channel};
 
 use crate::{Event, Request};
 
@@ -182,26 +182,20 @@ fn connect(delegate: &Delegate, services: &[Service], name_filter: Option<&str>)
             continue;
         }
 
-        let find_record = || {
-            services.iter().find_map(|service| unsafe {
-                device.getServiceRecordForUUID(Some(&service.uuid))?;
-                // Some brands carry their protocol on another service's channel, like Bose on Serial Port.
-                device.getServiceRecordForUUID(Some(service.channel())).map(|record| (service, record))
+        let find_channel = || {
+            services.iter().find_map(|service| {
+                unsafe { device.getServiceRecordForUUID(Some(&service.uuid)) }?;
+                Some((service, protocol_channel(&device, service)?))
             })
         };
-        let mut found = find_record();
+        let mut found = find_channel();
         if found.is_none() && unsafe { device.deviceClassMajor() } == kBluetoothDeviceClassMajorAudio {
             // Service records aren't cached yet: ask the headset.
             query_services(delegate, &device, services);
-            found = find_record();
+            found = find_channel();
         }
-        let Some((service, record)) = found else { continue };
+        let Some((service, channel_id)) = found else { continue };
         let Some(driver) = driver_for(&name, service.name) else { continue };
-
-        let mut channel_id = 0;
-        if unsafe { record.getRFCOMMChannelID(&mut channel_id) } != 0 {
-            continue;
-        }
 
         delegate.ivars().closed.store(false, Ordering::SeqCst);
         delegate.ivars().incoming.lock().unwrap().clear();
@@ -222,13 +216,44 @@ fn connect(delegate: &Delegate, services: &[Service], name_filter: Option<&str>)
     None
 }
 
+/// The RFCOMM channel carrying the protocol of a headset offering `service`,
+/// if macOS has the records it's in: one its model keeps it on, found by its
+/// product ID, or the channel of the service carrying it. Some brands carry
+/// their protocol on another service's channel, like Bose on Serial Port.
+fn protocol_channel(device: &IOBluetoothDevice, service: &Service) -> Option<u8> {
+    if let Some(channel) = product_id(device).and_then(|product_id| fixed_channel(service.name, product_id)) {
+        return Some(channel);
+    }
+    let record = unsafe { device.getServiceRecordForUUID(Some(service.channel())) }?;
+    let mut channel_id = 0;
+    (unsafe { record.getRFCOMMChannelID(&mut channel_id) } == 0).then_some(channel_id)
+}
+
+/// The product ID in the device's Device ID record, if macOS has it.
+fn product_id(device: &IOBluetoothDevice) -> Option<u16> {
+    let attribute =
+        u16::try_from(SDPAttributeDeviceIdentificationRecord::BluetoothSDPAttributeDeviceIdentifierProductID.0).ok()?;
+    let service = device_id_service()?;
+    let record = unsafe { device.getServiceRecordForUUID(Some(&service)) }?;
+    let number = unsafe { record.getAttributeDataElement(attribute)?.getNumberValue() }?;
+    Some(number.unsignedShortValue())
+}
+
+/// Device ID, whose record has the headset's product ID.
+fn device_id_service() -> Option<Retained<IOBluetoothSDPUUID>> {
+    let uuid = u16::try_from(SDPServiceClasses::BluetoothSDPUUID16ServiceClassPnPInformation.0).ok()?;
+    unsafe { IOBluetoothSDPUUID::uuid16(uuid) }
+}
+
 fn query_services(delegate: &Delegate, device: &IOBluetoothDevice, services: &[Service]) {
     delegate.ivars().sdp_done.store(false, Ordering::SeqCst);
     let uuids: Vec<Retained<AnyObject>> = services
         .iter()
         .flat_map(|service| [Some(&service.uuid), service.channel.as_ref()])
         .flatten()
-        .map(|uuid| unsafe { Retained::cast_unchecked(uuid.clone()) })
+        .cloned()
+        .chain(device_id_service())
+        .map(|uuid| unsafe { Retained::cast_unchecked(uuid) })
         .collect();
     let array = NSArray::from_retained_slice(&uuids);
     unsafe { device.performSDPQuery_uuids(Some(delegate), Some(&array)) };

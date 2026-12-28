@@ -15,9 +15,14 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
     private static let services: [(name: String, uuid: IOBluetoothSDPUUID)] = serviceUuids().compactMap { name in
         sdpUUID(name).map { (name, $0) }
     }
-    /// Every service whose record is needed: the control services and the ones carrying their protocol.
-    private static let queriedServices: [IOBluetoothSDPUUID] =
-        Set(serviceUuids().flatMap { [$0, channelService(service: $0)] }).compactMap(sdpUUID)
+    /// Device ID, whose record has the headset's product ID.
+    private static let deviceIDService = IOBluetoothSDPUUID(
+        uuid16: BluetoothSDPUUID16(kBluetoothSDPUUID16ServiceClassPnPInformation.rawValue))
+    /// Every service whose record is needed: the control services, the ones carrying their protocol, and Device ID.
+    private static let queriedServices: [IOBluetoothSDPUUID] = {
+        let services = Set(serviceUuids().flatMap { [$0, channelService(service: $0)] }).compactMap(sdpUUID)
+        return services + [deviceIDService].compactMap { $0 }
+    }()
 
     private let model: HeadsetModel
     private var headset: Headset?
@@ -53,17 +58,14 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
             .map(\.nameOrAddress)
 
         for device in devices where device.isConnected() {
-            // Some brands carry their protocol on another service's channel, like Bose on Serial Port.
             guard let (service, _) = Self.controlService(of: device),
-                let record = Self.sdpUUID(channelService(service: service)).flatMap(device.getServiceRecord(for:))
+                let channelID = Self.protocolChannel(of: device, service: service)
             else {
                 // Service records aren't cached yet: ask the headset, then try again.
                 if Self.isAudio(device) { device.performSDPQuery(self, uuids: Self.queriedServices) }
                 continue
             }
             guard let headset = headsetFor(name: device.nameOrAddress, service: service) else { continue }
-            var channelID: BluetoothRFCOMMChannelID = 0
-            guard record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess else { continue }
 
             var opened: IOBluetoothRFCOMMChannel?
             let status = device.openRFCOMMChannelAsync(&opened, withChannelID: channelID, delegate: self)
@@ -217,6 +219,29 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
     /// its service records.
     private static func controlService(of device: IOBluetoothDevice) -> (String, IOBluetoothSDPServiceRecord)? {
         services.lazy.compactMap { service in device.getServiceRecord(for: service.uuid).map { (service.name, $0) } }.first
+    }
+
+    /// The RFCOMM channel carrying the protocol of a headset recognized by
+    /// `service`, if macOS has the records it's in: one its model keeps it
+    /// on, found by its product ID, or the channel of the service carrying
+    /// it. Some brands carry their protocol on another service's channel,
+    /// like Bose on Serial Port.
+    private static func protocolChannel(of device: IOBluetoothDevice, service: String) -> BluetoothRFCOMMChannelID? {
+        if let productID = productID(of: device), let channel = fixedChannel(service: service, productId: productID) {
+            return channel
+        }
+        var channelID: BluetoothRFCOMMChannelID = 0
+        guard let record = sdpUUID(channelService(service: service)).flatMap(device.getServiceRecord(for:)),
+            record.getRFCOMMChannelID(&channelID) == kIOReturnSuccess
+        else { return nil }
+        return channelID
+    }
+
+    /// The product ID in the device's Device ID record, if macOS has it.
+    private static func productID(of device: IOBluetoothDevice) -> UInt16? {
+        let productID = BluetoothSDPServiceAttributeID(kBluetoothSDPAttributeDeviceIdentifierProductID.rawValue)
+        return deviceIDService.flatMap(device.getServiceRecord(for:))?
+            .getAttributeDataElement(productID)?.getNumberValue()?.uint16Value
     }
 
     private static func isAudio(_ device: IOBluetoothDevice) -> Bool {

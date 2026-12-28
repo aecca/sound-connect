@@ -36,7 +36,11 @@ impl Function {
     /// What a button does: the button, the press and the action, then which
     /// actions it can take.
     pub const BUTTONS: Self = Self { block: 1, id: 9 };
-    /// Battery level, in percent.
+    /// Pausing when taken off: 1 is on, 0 off.
+    pub const AUTO_PAUSE: Self = Self { block: 1, id: 24 };
+    /// Battery level, in percent. Earbuds send a record of four bytes for
+    /// each part instead: its level, two bytes nobody has worked out, and
+    /// which part it is.
     pub const BATTERY: Self = Self { block: 2, id: 2 };
     /// Connects a paired device: a zero byte, then its address.
     pub const CONNECT: Self = Self { block: 4, id: 1 };

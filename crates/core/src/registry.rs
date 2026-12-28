@@ -6,12 +6,21 @@ use crate::drivers::sony::{self, SonyDriver};
 
 /// The control services of supported headsets, in order of preference.
 /// Transports look for these among a headset's services to know whether it's
-/// supported, then open the channel of its [`channel_service`].
+/// supported, then open its [`fixed_channel`] or the channel of its
+/// [`channel_service`].
 pub const SERVICES: [&str; 3] = [sony::SERVICE, sony::SERVICE_V1, bose::SERVICE];
 
 /// The service whose RFCOMM channel carries the protocol of a headset recognized by `service`.
 pub fn channel_service(service: &str) -> &str {
     if service.eq_ignore_ascii_case(bose::SERVICE) { bose::CHANNEL_SERVICE } else { service }
+}
+
+/// The RFCOMM channel carrying the protocol of a headset recognized by
+/// `service`, when its model keeps it on a channel of its own instead of
+/// [`channel_service`]'s, like the QuietComfort Ultra (2nd Gen) models.
+/// `product_id` is the one in the headset's Device ID record.
+pub fn fixed_channel(service: &str, product_id: u16) -> Option<u8> {
+    if service.eq_ignore_ascii_case(bose::SERVICE) { bose::fixed_channel(product_id) } else { None }
 }
 
 /// The driver for a headset with this Bluetooth name, given the control
@@ -50,5 +59,14 @@ mod tests {
         assert_eq!(channel_service(sony::SERVICE), sony::SERVICE);
         assert_eq!(channel_service(sony::SERVICE_V1), sony::SERVICE_V1);
         assert_eq!(channel_service(&bose::SERVICE.to_lowercase()), "00001101-0000-1000-8000-00805F9B34FB");
+    }
+
+    #[test]
+    fn opens_the_quietcomfort_ultra_models_on_a_channel_of_their_own() {
+        assert_eq!(fixed_channel(&bose::SERVICE.to_lowercase(), 0x4082), Some(2));
+        assert_eq!(fixed_channel(bose::SERVICE, 0x4062), Some(2));
+        assert_eq!(fixed_channel(bose::SERVICE, 0x4020), None);
+        assert_eq!(fixed_channel(bose::SERVICE, 0x4066), None);
+        assert_eq!(fixed_channel(sony::SERVICE, 0x4082), None);
     }
 }
