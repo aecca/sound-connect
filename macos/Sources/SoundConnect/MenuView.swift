@@ -28,6 +28,7 @@ final class MenuOptions {
 struct MenuActions {
     let installUpdate: () -> Void
     let editEqualizer: () -> Void
+    let openSoundLab: () -> Void
     let powerOff: () -> Void
     let connect: (String) -> Void
     let openAtLogin: (Bool) -> Void
@@ -130,6 +131,22 @@ struct MenuView: View {
                     }
                 }
                 ChoiceOption(title: "Edit Manual Equalizer…", isSelected: false, action: actions.editEqualizer)
+            }
+        }
+        ActionRow(symbol: "waveform.badge.magnifyingglass", title: "Sound Lab…", action: actions.openSoundLab)
+            .help("Fine EQ, bass control, pitch and loudness for everything you play")
+        if !SoundLabEngine.shared.profiles.isEmpty {
+            let lab = SoundLabEngine.shared
+            ChoiceRow(symbol: "person.2.wave.2", title: "Sound Profile", value: lab.activeProfile ?? "None", options: options) {
+                ForEach(lab.profileNames, id: \.self) { name in
+                    ChoiceOption(title: name, isSelected: lab.activeProfile == name) {
+                        lab.switchToProfile(name)
+                        if !lab.settings.enabled { lab.settings.enabled = true }
+                    }
+                }
+                ChoiceOption(title: "Off (original sound)", isSelected: !lab.settings.enabled) {
+                    lab.settings.enabled = false
+                }
             }
         }
 

@@ -1,3 +1,5 @@
+> **This fork adds [Sound Lab](SOUND_LAB.md)**: a Mac-side processor with a 10-band EQ, bass kill, pitch shift, loudness maximizer, hearing match, per-listener profiles with automatic switching, and A/B "Discover My Sound". By [Adham Abdelnaby](https://github.com/adhamkarim4815). Original app by [aecca](https://github.com/aecca/sound-connect).
+
 <div align="center">
   <h1>Sound Connect</h1>
   <p><b>Switch noise cancelling, shape the sound and check the battery of your Sony and Bose headphones, right from your menu bar. A tiny, free app for Mac and Linux. No phone needed.</b></p>

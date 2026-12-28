@@ -144,7 +144,12 @@ use Name::{Contains, Is};
 
 /// The models and the names that identify them.
 const PROFILES: [(&[Name], Profile); 20] = [
-    (&[Contains("WH-1000XM5")], Profile { quick_access: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) }),
+    // Sony's WH-1000XM5 help guide lists "Priority on sound quality" and
+    // "Priority on stable connection"; the toggle only shows once it answers.
+    (
+        &[Contains("WH-1000XM5")],
+        Profile { quick_access: true, sound_quality: true, ..over_ear("WH-1000XM5", EqLayout::FiveBands) },
+    ),
     // The older protocol has no setting for what the NC/AMB button switches
     // between. Gadgetbridge lists wind noise reduction for this model.
     (
@@ -399,6 +404,7 @@ mod tests {
                 Request::NoiseButton,
                 Request::VoicePrompts,
                 Request::TouchSensor,
+                Request::SoundQuality,
                 Request::QuickAccess,
             ]
         );
@@ -413,11 +419,11 @@ mod tests {
         assert!(!profile_for("WH-CH720N").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("ULT WEAR").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("WH-1000XM6").initial_requests().contains(&Request::Equalizer(EqLayout::TenBands)));
-        // Everything the WH-1000XM5 is asked but the NC/AMB button and Quick
+        // Everything the WH-1000XM5 is asked but the NC/AMB button, sound quality and Quick
         // Access.
         let xm4 = profile_for("WH-1000XM4").initial_requests();
         let xm5 = profile_for("WH-1000XM5").initial_requests();
-        let newer_only = [Request::NoiseButton, Request::QuickAccess];
+        let newer_only = [Request::NoiseButton, Request::SoundQuality, Request::QuickAccess];
         assert_eq!(xm4, xm5.into_iter().filter(|request| !newer_only.contains(request)).collect::<Vec<_>>());
     }
 
@@ -447,7 +453,8 @@ mod tests {
                 Feature::Dsee,
                 Feature::PauseWhenTakenOff,
                 Feature::VoicePrompts,
-                Feature::TouchControls
+                Feature::TouchControls,
+                Feature::SoundQuality
             ]
         );
         assert_eq!(xm5.quick_access, QuickAccess::ALL);
@@ -460,7 +467,7 @@ mod tests {
         assert!(wf.modes.iter().any(|mode| mode.mode == ListeningMode::WindReduction));
 
         let xm4 = profile_for("WH-1000XM4").device("WH-1000XM4");
-        assert_eq!(xm4.features, xm5.features);
+        assert_eq!(xm4.features, xm5.features[..5]);
         assert_eq!(xm4.modes.len(), 4);
         assert!(xm4.noise_button.is_empty() && xm4.speak_to_chat_options);
         assert!(xm4.noise_optimizer && xm4.quick_access.is_empty());
