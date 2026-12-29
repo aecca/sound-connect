@@ -122,9 +122,9 @@ struct MenuView: View {
             MenuDivider()
         }
         ForEach(features, id: \.self, content: featureRow)
-        if device.equalizer != nil, let equalizer = model.equalizer {
+        if let layout = device.equalizer, let equalizer = model.equalizer {
             ChoiceRow(symbol: "slider.vertical.3", title: "Equalizer", value: eqPresetName(preset: equalizer.preset), options: options) {
-                ForEach(eqPresets(), id: \.self) { preset in
+                ForEach(eqPresets(layout: layout), id: \.self) { preset in
                     ChoiceOption(title: eqPresetName(preset: preset), isSelected: equalizer.preset == preset) {
                         model.change(.equalizerPreset(preset: preset))
                     }

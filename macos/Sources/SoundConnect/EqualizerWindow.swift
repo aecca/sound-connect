@@ -27,9 +27,9 @@ private struct EqualizerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if let equalizer = model.equalizer {
+            if let layout = model.device?.equalizer, let equalizer = model.equalizer {
                 Picker("Preset", selection: presetBinding(equalizer)) {
-                    ForEach(eqPresets(), id: \.self) { preset in
+                    ForEach(eqPresets(layout: layout), id: \.self) { preset in
                         Text(eqPresetName(preset: preset)).tag(preset)
                     }
                 }
@@ -84,31 +84,26 @@ private struct EqualizerView: View {
         }
     }
 
-    /// The WH-1000XM6's ten bands use raw device values (0 to 12) whose dB
-    /// scale isn't known yet, so they show no numbers.
+    /// Ten bands use raw device values (0 to 12) whose dB scale isn't known
+    /// yet, so they show no numbers.
     private func tenBands(_ bands: [UInt8]) -> some View {
         let frequencies = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(bands.indices, id: \.self) { index in
-                    BandSlider(
-                        label: frequencies[safe: index] ?? "",
-                        range: 0...12,
-                        showsValue: false,
-                        value: Binding(
-                            get: { Double(bands[index]) },
-                            set: { value in
-                                var bands = bands
-                                bands[index] = UInt8(value.rounded())
-                                model.change(.equalizerBands(bands: .ten(bands: Data(bands))))
-                            }
-                        )
+        return HStack(alignment: .bottom, spacing: 8) {
+            ForEach(bands.indices, id: \.self) { index in
+                BandSlider(
+                    label: frequencies[safe: index] ?? "",
+                    range: 0...12,
+                    showsValue: false,
+                    value: Binding(
+                        get: { Double(bands[index]) },
+                        set: { value in
+                            var bands = bands
+                            bands[index] = UInt8(value.rounded())
+                            model.change(.equalizerBands(bands: .ten(bands: Data(bands))))
+                        }
                     )
-                }
+                )
             }
-            Text("Ten-band support hasn't been tested on real headphones yet.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
     }
 
