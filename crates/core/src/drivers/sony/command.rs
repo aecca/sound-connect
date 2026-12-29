@@ -31,8 +31,8 @@ pub(super) enum NoiseLayout {
     /// reduction or neither (WH-1000XM4).
     WithWind,
     /// `.. on, ambient, focus, level, auto, sensitivity`, under a type of its
-    /// own (WF-1000XM6). The last two are Auto Ambient Sound's, which goes back
-    /// as it came.
+    /// own (WH-1000XM6 and WF-1000XM6). The last two are Auto Ambient Sound's,
+    /// which goes back as it came.
     Adaptive { auto: u8, sensitivity: u8 },
 }
 

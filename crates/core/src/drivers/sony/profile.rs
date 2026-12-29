@@ -167,7 +167,8 @@ const PROFILES: [(&[Name], Profile); 20] = [
             ..UNKNOWN
         },
     ),
-    (&[Contains("WH-1000XM6")], over_ear("WH-1000XM6", EqLayout::TenBands)),
+    // Sony Device Center's users checked its noise control on firmware 3.1.5.
+    (&[Contains("WH-1000XM6")], Profile { adaptive_ambient: true, ..over_ear("WH-1000XM6", EqLayout::TenBands) }),
     // Neither can be turned off from an app, per Gadgetbridge, and only the
     // WH-1000XM3 lets you choose when it turns off by itself.
     (
@@ -440,7 +441,8 @@ mod tests {
         assert!(!profile_for("WH-CH720N").initial_requests().contains(&Request::SpeakToChat));
         assert!(!profile_for("WH-CH720N").initial_requests().contains(&Request::AutoOff));
         assert!(profile_for("ULT WEAR").initial_requests().contains(&Request::AutoOff));
-        assert!(profile_for("WH-1000XM6").initial_requests().contains(&Request::Equalizer(EqLayout::TenBands)));
+        let xm6 = profile_for("WH-1000XM6").initial_requests();
+        assert!(xm6.contains(&Request::Equalizer(EqLayout::TenBands)) && xm6.contains(&Request::AdaptiveNoiseControl));
         // Everything the WH-1000XM5 is asked but the NC/AMB button and Quick
         // Access.
         let xm4 = profile_for("WH-1000XM4").initial_requests();
