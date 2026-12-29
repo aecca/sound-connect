@@ -17,6 +17,10 @@ pub type Anchor = Option<Point<Pixels>>;
 
 /// Space between the panel and the click or the screen's edges.
 const MARGIN: f32 = 8.;
+/// GPUI's frame around the panel, for its shadow, which the layer includes.
+const FRAME: f32 = 20.;
+/// Where the panel's top goes without a click, clear of a top bar.
+const BELOW_BAR: f32 = 30.;
 
 pub struct Tray {
     /// Changes for the tooltip, for the thread that owns the icon.
@@ -107,6 +111,19 @@ impl ksni::Tray for Item {
         let _ = self.clicks.try_send(click.then(|| point(px(x as f32), px(y as f32))));
     }
 
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        vec![
+            ksni::menu::StandardItem {
+                label: "Open Sound Connect".into(),
+                activate: Box::new(|item: &mut Self| {
+                    let _ = item.clicks.try_send(None);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+
     fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
         eprintln!("no system tray to show the icon in ({reason:?}); on GNOME this needs the AppIndicator extension");
         true
@@ -131,7 +148,7 @@ fn place(click: Anchor, screen: Bounds<Pixels>) -> Point<Pixels> {
             let below = y < (top + bottom) / 2.;
             (x - width / 2., if below { y + MARGIN } else { y - height - MARGIN })
         }
-        None => (right - width - MARGIN, top + MARGIN),
+        None => (right - width - MARGIN, top + BELOW_BAR),
     };
     point(px(x.min(right - width - MARGIN).max(left + MARGIN)), px(y.min(bottom - height - MARGIN).max(top + MARGIN)))
 }
@@ -141,6 +158,8 @@ fn screen_bounds(point: Option<Point<Pixels>>, cx: &App) -> Bounds<Pixels> {
     point
         .and_then(|point| cx.displays().into_iter().find(|display| display.bounds().contains(&point)))
         .or_else(|| cx.primary_display())
+        // Wayland has no primary display.
+        .or_else(|| cx.displays().into_iter().next())
         .map(|display| display.bounds())
         .unwrap_or_default()
 }
@@ -175,7 +194,12 @@ fn layer_options(bounds: Bounds<Pixels>, cx: &App) -> WindowOptions {
             anchor: layer_shell::Anchor::TOP | layer_shell::Anchor::LEFT,
             // Measure from the screen's edges, not from the panels on it.
             exclusive_zone: Some(px(-1.)),
-            margin: Some((bounds.top() - screen.top(), px(0.), px(0.), bounds.left() - screen.left())),
+            margin: Some((
+                bounds.top() - screen.top() - px(FRAME),
+                px(0.),
+                px(0.),
+                bounds.left() - screen.left() - px(FRAME),
+            )),
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             ..Default::default()
         }),
@@ -198,7 +222,7 @@ mod tests {
 
     #[test]
     fn opens_in_the_top_right_corner_without_a_click() {
-        assert_eq!(place(None, screen(0., 0.)), point(px(1612.), px(8.)));
+        assert_eq!(place(None, screen(0., 0.)), point(px(1612.), px(30.)));
     }
 
     #[test]

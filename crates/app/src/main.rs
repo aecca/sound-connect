@@ -37,6 +37,9 @@ fn main() -> ExitCode {
 
     gpui_kit::application().with_assets(assets::Assets).run(|cx| {
         gpui_kit::init(cx);
+        // Off macOS, GPUI quits with the last window by default, which would take
+        // the tray icon away whenever the panel closes.
+        cx.set_quit_mode(QuitMode::Explicit);
         Theme::sync_system_appearance(None, cx);
         // Live in the menu bar only: no Dock icon, no app menu.
         cx.set_activation_policy(ActivationPolicy::Accessory);

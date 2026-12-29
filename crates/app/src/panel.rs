@@ -73,6 +73,9 @@ pub struct Panel {
     /// Asking whether to turn the headphones off, after the first click.
     confirming_power_off: bool,
     was_active: bool,
+    /// Whether the pointer has been over the panel. With focus following the
+    /// mouse, it loses focus before the pointer gets there from the icon.
+    entered: bool,
     /// Stays open when it loses focus (development aid).
     pinned: bool,
     _subscriptions: Vec<Subscription>,
@@ -88,7 +91,7 @@ impl Panel {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.was_active = true;
-                } else if this.was_active && !this.pinned {
+                } else if this.was_active && this.entered && !this.pinned {
                     crate::tray::dismiss(window, cx);
                 }
             }),
@@ -130,6 +133,7 @@ impl Panel {
             ambient_level,
             confirming_power_off: false,
             was_active: false,
+            entered: false,
             pinned,
             _subscriptions: subscriptions,
         }
@@ -645,6 +649,7 @@ impl Render for Panel {
 
         v_flex()
             .size_full()
+            .on_mouse_move(cx.listener(|this, _, _, _| this.entered = true))
             .p_1p5()
             .bg(p.background)
             .font_family(".SystemUIFont")
