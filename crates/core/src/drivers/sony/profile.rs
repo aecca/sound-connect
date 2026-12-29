@@ -28,6 +28,8 @@ pub(super) struct Profile {
     pub batteries: Batteries,
     pub noise_cancelling: bool,
     pub ambient_sound: bool,
+    /// Reports noise control along with Auto Ambient Sound.
+    pub adaptive_ambient: bool,
     pub wind_reduction: bool,
     pub speak_to_chat: bool,
     pub equalizer: Option<EqLayout>,
@@ -41,6 +43,8 @@ pub(super) struct Profile {
     pub noise_button: bool,
     /// How Speak-to-Chat listens and when it ends can be changed.
     pub speak_to_chat_options: bool,
+    /// Of those, how readily it notices you talking.
+    pub voice_sensitivity: bool,
     pub power_off: bool,
     pub voice_prompts: bool,
     /// The ear cup's touch panel can be turned off.
@@ -49,6 +53,8 @@ pub(super) struct Profile {
     pub sound_quality: bool,
     /// What each earbud does when touched can be changed.
     pub touch_functions: bool,
+    /// One of those is changing the volume.
+    pub touch_volume: bool,
     pub quick_access: bool,
     /// It can tune noise cancelling to the wearer (older protocol).
     pub noise_optimizer: bool,
@@ -61,6 +67,7 @@ const UNKNOWN: Profile = Profile {
     batteries: Batteries::Single,
     noise_cancelling: true,
     ambient_sound: true,
+    adaptive_ambient: false,
     wind_reduction: false,
     speak_to_chat: true,
     equalizer: Some(EqLayout::FiveBands),
@@ -69,11 +76,13 @@ const UNKNOWN: Profile = Profile {
     auto_off_timers: false,
     noise_button: false,
     speak_to_chat_options: false,
+    voice_sensitivity: true,
     power_off: true,
     voice_prompts: true,
     touch_sensor: false,
     sound_quality: false,
     touch_functions: false,
+    touch_volume: true,
     quick_access: false,
     noise_optimizer: false,
 };
@@ -189,7 +198,21 @@ const PROFILES: [(&[Name], Profile); 20] = [
     (&[Contains("WF-1000XM4")], earbuds("WF-1000XM4", true, false)),
     // Gadgetbridge has no voice prompts for these.
     (&[Contains("WF-1000XM5")], Profile { voice_prompts: false, ..earbuds("WF-1000XM5", true, true) }),
-    (&[Contains("WF-1000XM6")], Profile { voice_prompts: false, ..earbuds("WF-1000XM6", false, true) }),
+    // Checked on hardware, firmware 1.5.0: they turn the volume function into
+    // none, and answer any change of sensitivity with the one they have.
+    (
+        &[Contains("WF-1000XM6")],
+        Profile {
+            voice_prompts: false,
+            adaptive_ambient: true,
+            equalizer: Some(EqLayout::TenBands),
+            noise_button: true,
+            quick_access: true,
+            touch_volume: false,
+            voice_sensitivity: false,
+            ..earbuds("WF-1000XM6", false, true)
+        },
+    ),
     (
         &[Contains("WF-1000XM3")],
         Profile { batteries: EARBUDS, wear_sensor: true, touch_functions: true, ..older("WF-1000XM3") },
@@ -279,7 +302,9 @@ impl Profile {
             touch_functions: TouchFunction::ALL
                 .into_iter()
                 .filter(|function| {
-                    self.touch_functions && (self.has_noise_control() || *function != TouchFunction::NoiseControl)
+                    self.touch_functions
+                        && (self.has_noise_control() || *function != TouchFunction::NoiseControl)
+                        && (self.touch_volume || *function != TouchFunction::Volume)
                 })
                 .collect(),
             quick_access: if self.quick_access { QuickAccess::ALL.to_vec() } else { Vec::new() },
@@ -293,7 +318,7 @@ impl Profile {
         requests.extend(self.battery_requests());
         requests.push(Request::Codec);
         if self.has_noise_control() {
-            requests.push(Request::NoiseControl);
+            requests.push(if self.adaptive_ambient { Request::AdaptiveNoiseControl } else { Request::NoiseControl });
         }
         if self.speak_to_chat {
             requests.push(Request::SpeakToChat);
@@ -358,6 +383,9 @@ mod tests {
         assert_eq!(profile_for("Andy's WF-1000XM5").batteries, EARBUDS);
         assert_eq!(profile_for("LinkBuds S").model, "LinkBuds S");
         assert_eq!(profile_for("wh-1000xm6").equalizer, Some(EqLayout::TenBands));
+        let xm6_earbuds = profile_for("WF-1000XM6").initial_requests();
+        assert!(xm6_earbuds.contains(&Request::AdaptiveNoiseControl));
+        assert!(!xm6_earbuds.contains(&Request::NoiseControl));
         assert_eq!(profile_for("Some Speaker"), UNKNOWN);
         assert_eq!(profile_for("WH-1000XM3").model, "WH-1000XM3");
         // "LinkBuds" alone is the first LinkBuds; later ones add a word.

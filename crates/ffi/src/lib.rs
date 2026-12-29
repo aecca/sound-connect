@@ -181,6 +181,10 @@ pub enum EqPreset {
     TrebleBoost,
     BassBoost,
     Speech,
+    Heavy,
+    Clear,
+    Hard,
+    Soft,
     Manual,
     Custom1,
     Custom2,
@@ -344,10 +348,10 @@ impl CallAmbience {
     }
 }
 
-/// Every equalizer preset, in the order Sony's app lists them.
+/// The five-band equalizer's presets, in the order Sony's app lists them.
 #[uniffi::export]
 pub fn eq_presets() -> Vec<EqPreset> {
-    sc_core::EqPreset::ALL.into_iter().map(Into::into).collect()
+    sc_core::EqLayout::FiveBands.presets().iter().copied().map(Into::into).collect()
 }
 
 #[uniffi::export]
@@ -494,6 +498,10 @@ impl From<sc_core::EqPreset> for EqPreset {
             P::TrebleBoost => Self::TrebleBoost,
             P::BassBoost => Self::BassBoost,
             P::Speech => Self::Speech,
+            P::Heavy => Self::Heavy,
+            P::Clear => Self::Clear,
+            P::Hard => Self::Hard,
+            P::Soft => Self::Soft,
             P::Manual => Self::Manual,
             P::Custom1 => Self::Custom1,
             P::Custom2 => Self::Custom2,
@@ -514,6 +522,10 @@ impl From<EqPreset> for sc_core::EqPreset {
             EqPreset::TrebleBoost => Self::TrebleBoost,
             EqPreset::BassBoost => Self::BassBoost,
             EqPreset::Speech => Self::Speech,
+            EqPreset::Heavy => Self::Heavy,
+            EqPreset::Clear => Self::Clear,
+            EqPreset::Hard => Self::Hard,
+            EqPreset::Soft => Self::Soft,
             EqPreset::Manual => Self::Manual,
             EqPreset::Custom1 => Self::Custom1,
             EqPreset::Custom2 => Self::Custom2,

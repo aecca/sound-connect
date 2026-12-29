@@ -30,6 +30,10 @@ pub(super) enum NoiseLayout {
     /// Gadgetbridge). In the older protocol, noise cancelling, wind noise
     /// reduction or neither (WH-1000XM4).
     WithWind,
+    /// `.. on, ambient, focus, level, auto, sensitivity`, under a type of its
+    /// own (WF-1000XM6). The last two are Auto Ambient Sound's, which goes back
+    /// as it came.
+    Adaptive { auto: u8, sensitivity: u8 },
 }
 
 /// How a headset lists the devices it's paired with: with each one's
@@ -82,6 +86,9 @@ pub(super) enum Request {
     CaseBattery,
     Codec,
     NoiseControl,
+    /// [`NoiseControl`](Self::NoiseControl) of headsets that report
+    /// [`NoiseLayout::Adaptive`]. They answer the other with zeros.
+    AdaptiveNoiseControl,
     SetNoiseControl(NoiseControl),
     SpeakToChat,
     SetSpeakToChat(bool),
@@ -185,6 +192,8 @@ pub(super) enum Reply {
 /// Noise-control "inquired type" used by v2 headsets. 0x15 gets no reply on
 /// a WH-1000XM5, 0x17 does.
 const NOISE_TYPE: u8 = 0x17;
+/// The one of headsets with Auto Ambient Sound.
+const NOISE_TYPE_ADAPTIVE: u8 = 0x19;
 /// Speak-to-Chat lives among the "system" settings (0xf6..0xf9), as type 0x0c.
 /// Its value is inverted: 0x00 means on.
 const SPEAK_TO_CHAT: u8 = 0x0c;
@@ -259,6 +268,7 @@ impl Request {
             Self::CaseBattery => vec![0x22, BATTERY_CASE],
             Self::Codec => vec![0x12, 0x02],
             Self::NoiseControl => vec![0x66, NOISE_TYPE],
+            Self::AdaptiveNoiseControl => vec![0x66, NOISE_TYPE_ADAPTIVE],
             Self::SetNoiseControl(nc) => noise_payload(0x68, nc),
             Self::SpeakToChat => vec![0xf6, SPEAK_TO_CHAT],
             Self::SetSpeakToChat(on) => vec![0xf8, SPEAK_TO_CHAT, u8::from(!on), 0x01],
@@ -417,11 +427,18 @@ pub(super) fn five_band_equalizer(preset: u8, steps: [u8; 6]) -> Equalizer {
 fn noise_payload(opcode: u8, nc: &NoiseControl) -> Vec<u8> {
     let on = u8::from(nc.mode != ListeningMode::Off);
     let ambient = u8::from(nc.mode == ListeningMode::Ambient);
-    let mut payload = vec![opcode, NOISE_TYPE, 0x01, on, ambient];
+    let noise_type = match nc.layout {
+        NoiseLayout::Adaptive { .. } => NOISE_TYPE_ADAPTIVE,
+        _ => NOISE_TYPE,
+    };
+    let mut payload = vec![opcode, noise_type, 0x01, on, ambient];
     if nc.layout == NoiseLayout::WithWind {
         payload.push(if nc.mode == ListeningMode::WindReduction { 0x03 } else { 0x02 });
     }
     payload.extend([u8::from(nc.focus_on_voice), nc.ambient_level.clamp(1, 20)]);
+    if let NoiseLayout::Adaptive { auto, sensitivity } = nc.layout {
+        payload.extend([auto, sensitivity]);
+    }
     payload
 }
 
@@ -455,6 +472,10 @@ pub(super) fn preset_code(preset: EqPreset) -> u8 {
         EqPreset::TrebleBoost => 0x15,
         EqPreset::BassBoost => 0x16,
         EqPreset::Speech => 0x17,
+        EqPreset::Heavy => 0x30,
+        EqPreset::Clear => 0x31,
+        EqPreset::Hard => 0x32,
+        EqPreset::Soft => 0x33,
         EqPreset::Manual => 0xa0,
         EqPreset::Custom1 => 0xa1,
         EqPreset::Custom2 => 0xa2,
@@ -538,6 +559,12 @@ pub(super) fn parse(p: &[u8]) -> Option<Reply> {
             focus_on_voice: p[6] == 1,
             ambient_level: p[7],
             layout: NoiseLayout::WithWind,
+        })),
+        0x67 | 0x69 if p.len() == 9 && p[1] == NOISE_TYPE_ADAPTIVE => Some(Reply::NoiseControl(NoiseControl {
+            mode: noise_mode(p[3], p[4], None),
+            focus_on_voice: p[5] == 1,
+            ambient_level: p[6],
+            layout: NoiseLayout::Adaptive { auto: p[7], sensitivity: p[8] },
         })),
         0xf7 | 0xf9 if p.len() >= 3 && p[1] == SPEAK_TO_CHAT => Some(Reply::SpeakToChat(p[2] == 0x00)),
         0xf7 | 0xf9 if p.len() == 3 && p[1] == PAUSE_WHEN_TAKEN_OFF => Some(Reply::PauseWhenTakenOff(p[2] == 0x00)),
@@ -690,6 +717,29 @@ mod tests {
         let to_ambient = NoiseControl { mode: ListeningMode::Ambient, focus_on_voice: true, ..nc };
         assert_eq!(sent(Request::SetNoiseControl(to_ambient)), [0x68, 0x17, 0x01, 1, 1, 0x02, 1, 20]);
         assert_eq!(sent(Request::SetNoiseControl(nc)), [0x68, 0x17, 0x01, 1, 0, 0x03, 0, 20]);
+    }
+
+    // Captured from a WF-1000XM6 (firmware 1.5.0).
+    #[test]
+    fn handles_the_adaptive_layout() {
+        let Some(Reply::NoiseControl(nc)) = parse(&[0x69, 0x19, 0x01, 0x01, 0x00, 0x00, 0x14, 0x00, 0x00]) else {
+            panic!("not parsed");
+        };
+        assert_eq!((nc.mode, nc.ambient_level), (ListeningMode::NoiseCancelling, 20));
+        let to_ambient = NoiseControl {
+            mode: ListeningMode::Ambient,
+            layout: NoiseLayout::Adaptive { auto: 1, sensitivity: 2 },
+            ..nc
+        };
+        assert_eq!(sent(Request::SetNoiseControl(to_ambient)), [0x68, 0x19, 0x01, 1, 1, 0, 20, 1, 2]);
+        assert_eq!(sent(Request::AdaptiveNoiseControl), [0x66, 0x19]);
+    }
+
+    #[test]
+    fn reads_the_ten_band_equalizer_and_its_own_presets() {
+        let reply = parse(&[0x57, 0x04, 0x30, 0x0a, 10, 10, 10, 5, 5, 6, 6, 6, 6, 6]);
+        let bands = EqBands::Ten([10, 10, 10, 5, 5, 6, 6, 6, 6, 6]);
+        assert_eq!(reply, Some(Reply::Equalizer(Equalizer { preset: EqPreset::Heavy, bands })));
     }
 
     // Earbud layouts, per Gadgetbridge and Sony Device Center.
