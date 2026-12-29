@@ -351,6 +351,18 @@ mod tests {
         assert_eq!(frames, [Message::command(1, vec![0x68, 0x17, 0x01, 1, 0, 1, 14]).encode()]);
     }
 
+    /// As Sony Device Center's users captured it from a WH-1000XM6 (firmware
+    /// 3.1.5), which answers the usual type with zeros.
+    #[test]
+    fn reads_and_changes_noise_control_on_the_xm6_headphones() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WH-1000XM6", Protocol::V2);
+        let output = headset_says(&mut driver, &[0x67, 0x19, 0x01, 0x01, 0x01, 0x00, 0x0a, 0x00, 0x00], now);
+        assert_eq!(output.updates[0], Update::Mode(ListeningMode::Ambient));
+        let frames = driver.set(Setting::Mode(ListeningMode::NoiseCancelling), now);
+        assert_eq!(frames, [Message::command(1, vec![0x68, 0x19, 0x01, 1, 0, 0, 10, 0, 0]).encode()]);
+    }
+
     #[test]
     fn turns_the_headset_off() {
         let now = Instant::now();

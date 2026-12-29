@@ -348,10 +348,11 @@ impl CallAmbience {
     }
 }
 
-/// The five-band equalizer's presets, in the order Sony's app lists them.
+/// The presets headsets with this equalizer take, in the order Sony's app
+/// lists them.
 #[uniffi::export]
-pub fn eq_presets() -> Vec<EqPreset> {
-    sc_core::EqLayout::FiveBands.presets().iter().copied().map(Into::into).collect()
+pub fn eq_presets(layout: EqLayout) -> Vec<EqPreset> {
+    layout.presets().iter().copied().map(Into::into).collect()
 }
 
 #[uniffi::export]
@@ -639,6 +640,13 @@ mod tests {
         assert!(headset_for("Speaker".into(), "0000110B-0000-1000-8000-00805F9B34FB".into()).is_none());
         assert_eq!(channel_service(services[0].clone()), services[0]);
         assert_eq!(channel_service(services[2].clone()), "00001101-0000-1000-8000-00805F9B34FB");
+    }
+
+    #[test]
+    fn lists_the_presets_of_each_equalizer() {
+        let (five, ten) = (eq_presets(EqLayout::FiveBands), eq_presets(EqLayout::TenBands));
+        assert!(five.contains(&EqPreset::Bright) && !five.contains(&EqPreset::Heavy));
+        assert!(ten.contains(&EqPreset::Heavy) && !ten.contains(&EqPreset::Bright));
     }
 
     #[test]

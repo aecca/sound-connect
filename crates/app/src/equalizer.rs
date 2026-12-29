@@ -185,10 +185,7 @@ impl Render for EqualizerWindow {
                 .child("Connect your headphones to change the equalizer.")
                 .into_any_element(),
             Some(equalizer) => {
-                let note = match self.layout {
-                    Some(EqLayout::TenBands) => "Ten-band support hasn't been tested on real headphones yet.",
-                    _ => "Moving a slider switches the preset to Manual.",
-                };
+                let note = "Moving a slider switches the preset to Manual.";
                 h_flex()
                     .flex_1()
                     .gap_8()
