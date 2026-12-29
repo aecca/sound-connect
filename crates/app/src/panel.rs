@@ -388,9 +388,9 @@ impl Panel {
     /// said. Dimmed, like the ambient options, while it's off.
     fn speak_to_chat_options(&self, device: &Device, p: Palette, cx: &App) -> Option<impl IntoElement> {
         let headset = self.headset.read(cx);
-        let (Some(sensitivity), Some(end)) = (headset.voice_sensitivity, headset.speak_to_chat_end) else {
-            return None;
-        };
+        let end = headset.speak_to_chat_end?;
+        // Some headsets don't let it be changed.
+        let sensitivity = headset.voice_sensitivity;
         if !device.speak_to_chat_options {
             return None;
         }
@@ -406,15 +406,16 @@ impl Panel {
             .py_1()
             .gap_1p5()
             .when(!on, |this| this.opacity(0.4))
-            .child("Speak-to-Chat Sensitivity")
-            .child(choice_buttons(
-                "voice-sensitivity",
-                &VoiceSensitivity::ALL,
-                sensitivity,
-                |s| s.name().into(),
-                !on,
-                set_sensitivity,
-            ))
+            .when_some(sensitivity, |this, sensitivity| {
+                this.child("Speak-to-Chat Sensitivity").child(choice_buttons(
+                    "voice-sensitivity",
+                    &VoiceSensitivity::ALL,
+                    sensitivity,
+                    |s| s.name().into(),
+                    !on,
+                    set_sensitivity,
+                ))
+            })
             .child("Back to the Previous Mode")
             .child(choice_buttons(
                 "speak-to-chat-end",

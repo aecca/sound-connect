@@ -125,19 +125,19 @@ impl EqualizerWindow {
         self.headset.update(cx, |headset, cx| headset.change(Setting::EqualizerBands(bands), cx));
     }
 
-    fn presets(&self, current: EqPreset) -> impl IntoElement {
+    fn presets(&self, current: EqPreset, presets: &'static [EqPreset]) -> impl IntoElement {
         let headset = self.headset.clone();
         v_flex().gap_2().w(px(160.)).child(div().font_weight(FontWeight::SEMIBOLD).child("Preset")).child(
             RadioGroup::vertical("presets")
                 .children(
-                    EqPreset::ALL
+                    presets
                         .iter()
                         .enumerate()
                         .map(|(index, preset)| Radio::new(index).label(preset.name()).small().text_size(px(13.))),
                 )
-                .selected_index(EqPreset::ALL.iter().position(|&preset| preset == current))
+                .selected_index(presets.iter().position(|&preset| preset == current))
                 .on_change(move |&index, _, cx| {
-                    if let Some(&preset) = EqPreset::ALL.get(index) {
+                    if let Some(&preset) = presets.get(index) {
                         headset.update(cx, |headset, cx| headset.change(Setting::EqualizerPreset(preset), cx));
                     }
                 }),
@@ -193,7 +193,7 @@ impl Render for EqualizerWindow {
                     .flex_1()
                     .gap_8()
                     .items_start()
-                    .child(self.presets(equalizer.preset))
+                    .child(self.presets(equalizer.preset, equalizer.bands.layout().presets()))
                     .child(
                         v_flex()
                             .gap_4()

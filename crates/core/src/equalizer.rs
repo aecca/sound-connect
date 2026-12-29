@@ -13,6 +13,11 @@ pub enum EqPreset {
     TrebleBoost,
     BassBoost,
     Speech,
+    /// The next four are the ten-band equalizer's own.
+    Heavy,
+    Clear,
+    Hard,
+    Soft,
     Manual,
     Custom1,
     Custom2,
@@ -21,8 +26,9 @@ pub enum EqPreset {
 }
 
 impl EqPreset {
-    /// Every known preset, in the order Sony's app lists them.
-    pub const ALL: [EqPreset; 12] = [
+    /// Every known preset. What a headset has depends on its layout, see
+    /// [`EqLayout::presets`].
+    pub const ALL: [EqPreset; 16] = [
         Self::Off,
         Self::Bright,
         Self::Excited,
@@ -32,6 +38,10 @@ impl EqPreset {
         Self::TrebleBoost,
         Self::BassBoost,
         Self::Speech,
+        Self::Heavy,
+        Self::Clear,
+        Self::Hard,
+        Self::Soft,
         Self::Manual,
         Self::Custom1,
         Self::Custom2,
@@ -48,6 +58,10 @@ impl EqPreset {
             Self::TrebleBoost => "Treble Boost".into(),
             Self::BassBoost => "Bass Boost".into(),
             Self::Speech => "Speech".into(),
+            Self::Heavy => "Heavy".into(),
+            Self::Clear => "Clear".into(),
+            Self::Hard => "Hard".into(),
+            Self::Soft => "Soft".into(),
             Self::Manual => "Manual".into(),
             Self::Custom1 => "Custom 1".into(),
             Self::Custom2 => "Custom 2".into(),
@@ -61,8 +75,34 @@ impl EqPreset {
 pub enum EqLayout {
     /// Five bands plus Clear Bass (WH-1000XM5 and most Sony models).
     FiveBands,
-    /// Ten bands, no Clear Bass (WH-1000XM6).
+    /// Ten bands, no Clear Bass (WH-1000XM6 and WF-1000XM6).
     TenBands,
+}
+
+impl EqLayout {
+    /// The presets headsets with this equalizer take, in the order Sony's
+    /// app lists them.
+    pub fn presets(self) -> &'static [EqPreset] {
+        use EqPreset::*;
+        match self {
+            Self::FiveBands => &[
+                Off,
+                Bright,
+                Excited,
+                Mellow,
+                Relaxed,
+                Vocal,
+                TrebleBoost,
+                BassBoost,
+                Speech,
+                Manual,
+                Custom1,
+                Custom2,
+            ],
+            // Per SonyHeadphonesClient, from what such headsets say they have.
+            Self::TenBands => &[Off, Heavy, Clear, Hard, Soft, Manual, Custom1, Custom2],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,4 +118,13 @@ pub enum EqBands {
 pub struct Equalizer {
     pub preset: EqPreset,
     pub bands: EqBands,
+}
+
+impl EqBands {
+    pub fn layout(&self) -> EqLayout {
+        match self {
+            Self::Five { .. } => EqLayout::FiveBands,
+            Self::Ten(_) => EqLayout::TenBands,
+        }
+    }
 }

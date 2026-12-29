@@ -167,7 +167,8 @@ impl SonyDriver {
             Reply::SpeakToChat(on) => vec![Update::Feature(Feature::SpeakToChat, on)],
             Reply::SpeakToChatOptions(chat) => {
                 self.chat = Some(chat);
-                vec![Update::VoiceSensitivity(chat.sensitivity), Update::SpeakToChatEnd(chat.end)]
+                let sensitivity = self.profile.voice_sensitivity.then_some(Update::VoiceSensitivity(chat.sensitivity));
+                sensitivity.into_iter().chain([Update::SpeakToChatEnd(chat.end)]).collect()
             }
             Reply::Dsee(on) => vec![Update::Feature(Feature::Dsee, on)],
             Reply::Equalizer(equalizer) => vec![Update::Equalizer(equalizer)],
@@ -255,7 +256,9 @@ impl Driver for SonyDriver {
             Setting::NoiseButton(choice) if self.device.noise_button.contains(&choice) => {
                 self.session.request(Request::SetNoiseButton(choice), now)
             }
-            Setting::VoiceSensitivity(sensitivity) => self.change_chat(now, |chat| chat.sensitivity = sensitivity),
+            Setting::VoiceSensitivity(sensitivity) if self.profile.voice_sensitivity => {
+                self.change_chat(now, |chat| chat.sensitivity = sensitivity)
+            }
             Setting::SpeakToChatEnd(end) => self.change_chat(now, |chat| chat.end = end),
             Setting::PlayFrom(id) if self.devices.is_some() => match id.as_bytes().try_into() {
                 Ok(address) => self.session.request(Request::PlayFrom(address), now),
@@ -321,6 +324,19 @@ mod tests {
         );
         let output = headset_says(&mut driver, &[0x23, 0x00, 0x21, 0x00], now);
         assert_eq!(output.updates, [Update::Battery(Battery { level: 33, charging: false })]);
+    }
+
+    /// As a WF-1000XM6 (firmware 1.5.0) says it.
+    #[test]
+    fn offers_the_xm6_earbuds_only_what_they_take() {
+        let now = Instant::now();
+        let mut driver = SonyDriver::new("WF-1000XM6", Protocol::V2);
+        driver.start(now);
+        assert!(!driver.device().touch_functions.contains(&TouchFunction::Volume));
+        let output = headset_says(&mut driver, &[0xfb, 0x0c, 0x01, 0x01], now);
+        assert_eq!(output.updates, [Update::SpeakToChatEnd(SpeakToChatEnd::Standard)]);
+        let output = headset_says(&mut driver, &[0x67, 0x19, 0x01, 0x01, 0x00, 0x00, 0x14, 0x00, 0x00], now);
+        assert_eq!(output.updates[0], Update::Mode(ListeningMode::NoiseCancelling));
     }
 
     #[test]

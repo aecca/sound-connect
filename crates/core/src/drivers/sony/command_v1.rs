@@ -112,6 +112,7 @@ pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
         | Request::Equalizer(EqLayout::TenBands)
         | Request::SetEqualizerPreset(EqLayout::TenBands, _)
         | Request::SetEqualizerBands(EqBands::Ten(_))
+        | Request::AdaptiveNoiseControl
         | Request::NoiseButton
         | Request::SetNoiseButton(_)
         | Request::Table2Functions
@@ -125,7 +126,10 @@ pub(super) fn payload(request: &Request) -> Option<Vec<u8>> {
 /// in Ambient Sound and Off: headsets report 0 in the other modes.
 fn noise_payload(nc: &NoiseControl) -> Vec<u8> {
     let (nc_type, nc_value) = match nc.layout {
-        NoiseLayout::Standard => (NC_ON_OFF, u8::from(nc.mode == ListeningMode::NoiseCancelling)),
+        // Older headsets don't have the adaptive layout.
+        NoiseLayout::Standard | NoiseLayout::Adaptive { .. } => {
+            (NC_ON_OFF, u8::from(nc.mode == ListeningMode::NoiseCancelling))
+        }
         NoiseLayout::WithWind => (
             NC_DUAL_SINGLE,
             match nc.mode {
