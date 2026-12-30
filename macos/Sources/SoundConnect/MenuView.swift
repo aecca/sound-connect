@@ -53,7 +53,7 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HeaderView(model: model, updater: updater, update: actions.installUpdate)
+            HeaderView(model: model)
             MenuDivider()
             if let device = connectedDevice {
                 controls(device)
@@ -71,6 +71,7 @@ struct MenuView: View {
                 appSettings
             }
             MenuDivider()
+            UpdateRow(status: updater.status, update: actions.installUpdate)
             ActionRow(symbol: nil, title: "Quit Sound Connect", key: "⌘Q", action: actions.quit)
                 .keyboardShortcut("q")
         }
@@ -633,13 +634,11 @@ private struct LevelRow: View {
 
 // MARK: Header
 
-/// The headphones as a large symbol, their name and connection details, the
-/// battery at the side like the AirPods header, and an Update button while a
-/// new version is out.
+/// The headphones as a large symbol, their name and connection details, and
+/// their battery: at the side for headphones, under the name for earbuds,
+/// which have one each and another in the case.
 private struct HeaderView: View {
     let model: HeadsetModel
-    let updater: Updater
-    let update: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -655,34 +654,28 @@ private struct HeaderView: View {
                 Text(details)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                if !earbuds.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(earbuds, id: \.title) { BatteryLabel(title: $0.title, battery: $0.battery) }
+                    }
+                    .padding(.top, 2)
+                }
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let battery = model.battery {
                 BatteryLabel(title: nil, battery: battery)
-            }
-            // Earbuds: each side and the case, like the AirPods header.
-            HStack(spacing: 8) {
-                if let left = model.leftBattery { BatteryLabel(title: "L", battery: left) }
-                if let right = model.rightBattery { BatteryLabel(title: "R", battery: right) }
-                if let charging = model.caseBattery { BatteryLabel(title: "Case", battery: charging) }
-            }
-
-            switch updater.status {
-            case .upToDate: EmptyView()
-            case .available(let version):
-                Button("Update", action: update).buttonStyle(PillButtonStyle()).help("Install Sound Connect \(version)")
-            case .installing:
-                Text("Updating…").font(.system(size: 11)).foregroundStyle(.secondary)
-            case .failed(let version):
-                Button("Try Again", action: update).buttonStyle(PillButtonStyle())
-                    .help("Sound Connect \(version) didn't install. Details are in ~/Library/Logs/Sound Connect/update.log.")
             }
         }
         .padding(.horizontal, Row.inset)
         .padding(.vertical, 6)
         .help(model.firmware.map { "Firmware \($0)" } ?? "")
+    }
+
+    /// The batteries of each earbud and the case, those the headset reports.
+    private var earbuds: [(title: String, battery: Battery)] {
+        [("L", model.leftBattery), ("R", model.rightBattery), ("Case", model.caseBattery)]
+            .compactMap { title, battery in battery.map { (title, $0) } }
     }
 
     /// Earbuds or over-ear headphones, by how the headset reports its battery;
@@ -710,6 +703,36 @@ private struct HeaderView: View {
     }
 }
 
+/// While a new version of Sound Connect is out: which one, and a button to
+/// install it.
+private struct UpdateRow: View {
+    let status: Updater.Status
+    let update: () -> Void
+
+    var body: some View {
+        switch status {
+        case .upToDate: EmptyView()
+        case .available(let version):
+            row("New version: \(version)", button: "Update", help: "Install Sound Connect \(version)")
+        case .installing(let version):
+            row("Updating to \(version)…")
+        case .failed(let version):
+            row(
+                "\(version) didn't install", button: "Try Again",
+                help: "Details are in ~/Library/Logs/Sound Connect/update.log.")
+        }
+    }
+
+    private func row(_ title: String, button: String? = nil, help: String = "") -> some View {
+        HStack {
+            Text(title)
+            Spacer(minLength: 8)
+            if let button { Button(button, action: update).buttonStyle(PillButtonStyle()).help(help) }
+        }
+        .rowLayout(height: 28)
+    }
+}
+
 /// A small blue capsule button, like Update in the App Store.
 private struct PillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -729,9 +752,12 @@ private struct BatteryLabel: View {
     let battery: Battery
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: title == nil ? 4 : 3) {
             Text([title, "\(battery.level)%"].compactMap { $0 }.joined(separator: " "))
                 .font(.system(size: title == nil ? 13 : 11))
+                // Three of them just fit when full: shrink rather than wrap.
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(.secondary)
             Image(systemName: batterySymbol(battery))
                 .font(.system(size: title == nil ? 15 : 12))

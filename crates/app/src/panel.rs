@@ -161,13 +161,14 @@ impl Panel {
             .gap_2p5()
             .child(icon_circle("icons/headphones.svg", 32., p.fill, p.label))
             .child(
+                // Takes what's left and wraps, so a long name can't push the battery out.
                 v_flex()
                     .flex_1()
+                    .min_w_0()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().text_size(px(11.)).text_color(p.secondary).child(status)),
             )
             .children(headset.battery.map(|battery| battery_indicator(battery, p)))
-            .children(update_button(p, cx))
     }
 
     /// Each earbud and the case, like the AirPods menu.
@@ -179,7 +180,7 @@ impl Panel {
             return None;
         }
         let row =
-            h_flex().px_2().pb_1().gap_4().justify_end().children(reporting.into_iter().map(|(side, battery)| {
+            h_flex().px_2().pb_1().gap_3().justify_end().children(reporting.into_iter().map(|(side, battery)| {
                 h_flex()
                     .gap_1p5()
                     .items_center()
@@ -659,41 +660,43 @@ impl Render for Panel {
             .child(self.header(p, cx))
             .children(self.earbuds(p, cx))
             .child(separator(p))
-            .child(v_flex().flex_1().child(body))
+            // No taller than what's left, so the controls scroll and Quit stays in view.
+            .child(v_flex().flex_1().min_h_0().child(body))
             .child(separator(p))
             .child(
-                h_flex()
-                    .px_2()
-                    .py_0p5()
-                    .justify_between()
-                    .items_center()
-                    .child(div().text_size(px(11.)).text_color(p.secondary).child("Sound Connect Beta"))
-                    .child(
-                        div()
-                            .id("quit")
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(p.hover))
-                            .child("Quit")
-                            .on_click(|_, _, cx| cx.quit()),
-                    ),
+                h_flex().px_2().py_0p5().justify_between().items_center().child(app_status(p, cx)).child(
+                    div()
+                        .id("quit")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(p.hover))
+                        .child("Quit")
+                        .on_click(|_, _, cx| cx.quit()),
+                ),
             )
     }
 }
 
-/// A blue Update button, like the system's, while a new version is out.
-fn update_button(p: Palette, cx: &App) -> Option<AnyElement> {
-    let label = match cx.global::<Updates>().status {
-        Status::UpToDate => return None,
-        Status::Installing(_) => {
-            return Some(div().text_size(px(11.)).text_color(p.secondary).child("Updating…").into_any_element());
-        }
-        Status::Available(_) => "Update",
-        Status::Failed(_) => "Try Again",
+/// The app's name or, while a new version is out, which one and a button to
+/// install it.
+fn app_status(p: Palette, cx: &App) -> impl IntoElement {
+    let (text, button) = match cx.global::<Updates>().status {
+        Status::UpToDate => ("Sound Connect Beta".to_owned(), None),
+        Status::Available(version) => (format!("New version: {version}"), Some("Update")),
+        Status::Installing(version) => (format!("Updating to {version}…"), None),
+        Status::Failed(version) => (format!("{version} didn't install"), Some("Try Again")),
     };
-    let button = div()
+    h_flex()
+        .gap_2()
+        .child(div().text_size(px(11.)).text_color(p.secondary).child(text))
+        .children(button.map(|label| update_button(label, p)))
+}
+
+/// A blue button that installs the new version, like the system's.
+fn update_button(label: &'static str, p: Palette) -> impl IntoElement {
+    div()
         .id("update")
         .px_2p5()
         .py_0p5()
@@ -704,8 +707,7 @@ fn update_button(p: Palette, cx: &App) -> Option<AnyElement> {
         .text_color(white())
         .bg(p.accent)
         .child(label)
-        .on_click(|_, _, cx| update::install(cx));
-    Some(button.into_any_element())
+        .on_click(|_, _, cx| update::install(cx))
 }
 
 fn mode_icon(mode: ListeningMode) -> &'static str {
@@ -804,7 +806,7 @@ fn section_title(title: &'static str, p: Palette) -> impl IntoElement {
 }
 
 fn separator(p: Palette) -> impl IntoElement {
-    div().mx_2().my_1p5().h(px(1.)).bg(p.separator)
+    div().flex_none().mx_2().my_1p5().h(px(1.)).bg(p.separator)
 }
 
 /// A battery drawn like the one in the macOS menu bar.
