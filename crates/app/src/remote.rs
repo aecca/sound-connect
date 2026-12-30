@@ -4,6 +4,7 @@
 //! that stay the same, and only what the headset has is listed or accepted.
 
 use gpui_kit::{App, Entity};
+use sc_bluetooth::PairedHeadset;
 use sc_core::{
     AutoOff, Battery, Device, Earbud, EqBands, EqPreset, Feature, ListeningMode, NoiseButton, QuickAccess, Setting,
     SpeakToChatEnd, Tap, TouchFunction, VoiceSensitivity,
@@ -206,8 +207,8 @@ pub fn set(headset: &Entity<Headset>, key: &str, value: &str, cx: &mut App) -> R
     }
     headset.update(cx, |headset, cx| {
         if key == "connect" {
-            let paired = headset.paired.iter().find(|paired| paired.address == value).cloned();
-            headset.connect(&paired.ok_or_else(|| refused(key, value))?, cx);
+            let paired = to_connect(headset, value).ok_or_else(|| refused(key, value))?;
+            headset.connect(&paired, cx);
             return Ok(String::new());
         }
         let device = headset.device.as_ref().filter(|_| headset.connection == Connection::Connected);
@@ -216,6 +217,13 @@ pub fn set(headset: &Entity<Headset>, key: &str, value: &str, cx: &mut App) -> R
         headset.change(setting, cx);
         Ok(String::new())
     })
+}
+
+/// The paired headset to connect. None while one is connected: the link
+/// ignores the request then, so the app would wait for it forever.
+fn to_connect(headset: &Headset, address: &str) -> Option<PairedHeadset> {
+    let searching = headset.connection == Connection::Searching;
+    headset.paired.iter().find(|paired| searching && paired.address == address).cloned()
 }
 
 fn refused(key: &str, value: &str) -> String {
@@ -308,14 +316,14 @@ fn bands(current: EqBands, value: &str) -> Option<EqBands> {
 mod tests {
     use std::sync::mpsc;
 
-    use sc_bluetooth::Event;
+    use sc_bluetooth::{Event, PairedHeadset};
     use sc_core::{
         Ambient, AutoOff, Brand, Device, EqBands, EqPreset, Equalizer, Feature, ListeningMode, Mode, Setting, Update,
     };
     use serde_json::{Value, json};
 
     // Not a glob import: GPUI's own `test` attribute would shadow the built-in one.
-    use super::setting_for;
+    use super::{setting_for, to_connect};
     use crate::headset::Headset;
     use crate::settings::Settings;
 
@@ -360,6 +368,17 @@ mod tests {
         let headset = Headset::new(mpsc::channel().0);
         let state: Value = serde_json::from_str(&super::json(&headset, &Settings::default(), false)).unwrap();
         assert_eq!((&state["connection"], &state["device"]), (&json!("searching"), &Value::Null));
+    }
+
+    #[test]
+    fn connects_only_while_searching() {
+        let paired = PairedHeadset { address: "AA:BB:CC:DD:EE:FF".into(), name: "Buds".into() };
+        let mut headset = Headset::new(mpsc::channel().0);
+        headset.apply(Event::Paired(vec![paired.clone()]));
+        assert_eq!(to_connect(&headset, &paired.address), Some(paired.clone()));
+        assert_eq!(to_connect(&headset, "11:22:33:44:55:66"), None);
+        headset.apply(Event::Connected { name: "Buds".into() });
+        assert_eq!(to_connect(&headset, &paired.address), None);
     }
 
     #[test]
