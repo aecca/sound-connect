@@ -195,7 +195,9 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
         timers.forEach { $0.invalidate() }
         timers = []
         model.reset(to: .searching)
-        scheduleAttempt(after: 1)
+        // Disconnecting the headset closes the channel before macOS tells about
+        // the disconnect; trying again before that could connect it again.
+        scheduleAttempt(after: 3)
     }
 
     /// Closes the control channel as the app quits, also while it's still
