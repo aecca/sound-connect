@@ -659,7 +659,8 @@ impl Render for Panel {
             .child(self.header(p, cx))
             .children(self.earbuds(p, cx))
             .child(separator(p))
-            .child(v_flex().flex_1().child(body))
+            // No taller than what's left, so the controls scroll and Quit stays in view.
+            .child(v_flex().flex_1().min_h_0().child(body))
             .child(separator(p))
             .child(
                 h_flex()
@@ -803,7 +804,7 @@ fn section_title(title: &'static str, p: Palette) -> impl IntoElement {
 }
 
 fn separator(p: Palette) -> impl IntoElement {
-    div().mx_2().my_1p5().h(px(1.)).bg(p.separator)
+    div().flex_none().mx_2().my_1p5().h(px(1.)).bg(p.separator)
 }
 
 /// A battery drawn like the one in the macOS menu bar.
