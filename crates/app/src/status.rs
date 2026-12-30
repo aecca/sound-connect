@@ -9,7 +9,7 @@ use crate::headset::{Connection, Headset};
 
 pub fn text(headset: &Headset) -> String {
     let Some(summary) = Summary::of(headset) else { return "No headphones are connected.".into() };
-    let mut parts = vec![summary.mode_name.unwrap_or("Connected").to_owned()];
+    let mut parts = vec![summary.mode_name.unwrap_or_else(|| "Connected".into())];
     if let Some((level, charging)) = summary.battery {
         parts.push(if charging { format!("battery {level}%, charging") } else { format!("battery {level}%") });
     }
@@ -19,7 +19,7 @@ pub fn text(headset: &Headset) -> String {
 pub fn json(headset: &Headset) -> String {
     let summary = Summary::of(headset);
     let mut status = Map::new();
-    let class = summary.as_ref().map_or("disconnected", |summary| summary.mode.unwrap_or("connected"));
+    let class = summary.as_ref().map_or("disconnected", |summary| summary.mode.as_deref().unwrap_or("connected"));
     let battery = summary.as_ref().and_then(|summary| summary.battery);
     status.insert("text".into(), battery.map(|(level, _)| format!("{level}%")).unwrap_or_default().into());
     status.insert("alt".into(), class.into());
@@ -31,7 +31,7 @@ pub fn json(headset: &Headset) -> String {
     status.insert("connected".into(), summary.is_some().into());
     status.insert("name".into(), json!(headset.name));
     status.insert("model".into(), json!(summary.as_ref().map(|summary| &summary.model)));
-    status.insert("mode".into(), json!(summary.as_ref().and_then(|summary| summary.mode)));
+    status.insert("mode".into(), json!(summary.as_ref().and_then(|summary| summary.mode.as_ref())));
     status.insert("battery".into(), json!(battery.map(|(level, _)| level)));
     status.insert("charging".into(), json!(battery.map(|(_, charging)| charging)));
     Value::Object(status).to_string()
@@ -40,8 +40,8 @@ pub fn json(headset: &Headset) -> String {
 /// A connected headset, as far as it's known.
 struct Summary {
     model: String,
-    mode: Option<&'static str>,
-    mode_name: Option<&'static str>,
+    mode: Option<String>,
+    mode_name: Option<String>,
     battery: Option<(u8, bool)>,
 }
 
@@ -52,7 +52,7 @@ impl Summary {
         Some(Self {
             model: format!("{} {}", device.brand.name(), device.model),
             mode: mode.map(|mode| mode.mode.id()),
-            mode_name: mode.map(|mode| mode.name),
+            mode_name: mode.map(|mode| mode.name.clone()),
             battery: headset.lowest_battery().map(|battery| (battery.level, battery.charging)),
         })
     }
@@ -72,9 +72,9 @@ mod tests {
     fn xm5() -> Headset {
         let mut device = Device::unidentified(Brand::Sony, "WH-1000XM5");
         device.modes = vec![
-            Mode { mode: ListeningMode::Off, name: "Off" },
-            Mode { mode: ListeningMode::Ambient, name: "Ambient Sound" },
-            Mode { mode: ListeningMode::NoiseCancelling, name: "Noise Cancelling" },
+            Mode { mode: ListeningMode::Off, name: "Off".into() },
+            Mode { mode: ListeningMode::Ambient, name: "Ambient Sound".into() },
+            Mode { mode: ListeningMode::NoiseCancelling, name: "Noise Cancelling".into() },
         ];
         let mut headset = Headset::new(mpsc::channel().0);
         headset.apply(Event::Connected { name: "Andy's WH-1000XM5".into() });
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn goes_by_the_emptier_earbud() {
         let mut device = Device::unidentified(Brand::Sony, "WF-1000XM5");
-        device.modes = vec![Mode { mode: ListeningMode::NoiseCancelling, name: "Noise Cancelling" }];
+        device.modes = vec![Mode { mode: ListeningMode::NoiseCancelling, name: "Noise Cancelling".into() }];
         let mut headset = Headset::new(mpsc::channel().0);
         headset.apply(Event::Connected { name: "WF-1000XM5".into() });
         headset.apply(Event::Update(Update::Device(device)));

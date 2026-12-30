@@ -80,6 +80,7 @@ final class HeadsetModel {
             rightBattery = right
         case .caseBattery(let value): caseBattery = value
         case .mode(let mode): self.mode = mode
+        case .otherMode: mode = nil
         case .ambientLevel(let level): ambientLevel = level
         case .focusOnVoice(let on): focusOnVoice = on
         case .feature(let feature, let on): features[feature] = on

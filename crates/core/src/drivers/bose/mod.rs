@@ -11,6 +11,7 @@
 
 mod packet;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use packet::{Function, Operator, Packet, PacketReader};
@@ -41,7 +42,7 @@ enum NoiseControl {
     /// In steps, from the most cancelling to the most outside sound, like
     /// the Noise Cancelling Headphones 700.
     Steps,
-    /// By switching between the Quiet and Aware modes.
+    /// By switching between modes: Quiet, Aware and, on some models, others.
     AudioModes,
 }
 
@@ -64,6 +65,8 @@ struct Model {
     earbuds: bool,
     /// Can pause what's playing when taken off.
     auto_pause: bool,
+    /// Lists its audio modes: the ones it comes with and the wearer's own.
+    lists_modes: bool,
 }
 
 /// The QuietComfort 35, whose layouts the other models start from.
@@ -79,6 +82,7 @@ const QC35: Model = Model {
     channel: None,
     earbuds: false,
     auto_pause: false,
+    lists_modes: false,
 };
 
 /// Newer models, as bosectl's users checked them: their noise cancelling
@@ -89,13 +93,14 @@ const fn newer(product_id: u16, name: &'static str, noise: NoiseControl, voice_p
 }
 
 /// The QuietComfort Ultra (2nd Gen) family, as bosectl's users checked them:
-/// on a channel of their own, switching between Quiet and Aware, with voice
-/// prompts and pausing when taken off.
+/// on a channel of their own, switching between the modes they list, with
+/// voice prompts and pausing when taken off.
 const fn ultra(product_id: u16, name: &'static str, earbuds: bool) -> Model {
     Model {
         channel: Some(ULTRA_CHANNEL),
         earbuds,
         auto_pause: true,
+        lists_modes: true,
         ..newer(product_id, name, NoiseControl::AudioModes, true)
     }
 }
@@ -105,8 +110,9 @@ const MODELS: [Model; 9] = [
     Model { product_id: 0x4020, name: "QuietComfort 35 II", action_button: true, ..QC35 },
     // It answers changes only once asked to report them, per bosectl.
     Model { notifications: true, ..newer(0x4024, "Noise Cancelling Headphones 700", NoiseControl::Steps, false) },
-    newer(0x4039, "QuietComfort 45", NoiseControl::AudioModes, true),
-    newer(0x4075, "QuietComfort Headphones", NoiseControl::AudioModes, true),
+    Model { lists_modes: true, ..newer(0x4039, "QuietComfort 45", NoiseControl::AudioModes, true) },
+    Model { lists_modes: true, ..newer(0x4075, "QuietComfort Headphones", NoiseControl::AudioModes, true) },
+    // Its list has another layout, which nobody has worked out.
     newer(0x402f, "QuietComfort Earbuds", NoiseControl::AudioModes, true),
     ultra(0x4082, "QuietComfort Ultra Headphones (2nd Gen)", false),
     ultra(0x4083, "QuietComfort Headphones (2nd Gen)", false),
@@ -127,8 +133,14 @@ const MOST_OUTSIDE_SOUND: u8 = 10;
 /// A noise cancelling step's flags: on.
 const STEP_ON: u8 = 0x01;
 
-/// The fixed audio modes and their indexes.
-const AUDIO_MODES: [(ListeningMode, u8); 2] = [(ListeningMode::NoiseCancelling, 0), (ListeningMode::Ambient, 1)];
+/// The audio modes every model with audio modes has, by their indexes.
+const AUDIO_MODES: [(u8, ListeningMode, &str); 2] =
+    [(0, ListeningMode::NoiseCancelling, "Quiet"), (1, ListeningMode::Ambient, "Aware")];
+/// The modes some models add to those.
+const IMMERSION: u8 = 2;
+const CINEMA: u8 = 3;
+/// How many bytes an audio mode's name takes, with zeros after it.
+const MODE_NAME_LENGTH: usize = 32;
 /// Switching modes silently, without the headset saying the mode's name.
 const SILENTLY: u8 = 0x00;
 
@@ -175,7 +187,7 @@ const READ_DEVICES_AFTER: Duration = Duration::from_secs(4);
 
 impl Model {
     fn device(self) -> Device {
-        let mode = |mode, name| Mode { mode, name };
+        let mode = |mode, name: &str| Mode { mode, name: name.into() };
         let (modes, ambient) = match self.noise {
             NoiseControl::Levels => (
                 vec![
@@ -189,9 +201,7 @@ impl Model {
                 vec![mode(ListeningMode::NoiseCancelling, "Noise Cancelling"), mode(ListeningMode::Ambient, "Aware")],
                 Some(Ambient { levels: 1..=MOST_OUTSIDE_SOUND, focus_on_voice: false }),
             ),
-            NoiseControl::AudioModes => {
-                (vec![mode(ListeningMode::NoiseCancelling, "Quiet"), mode(ListeningMode::Ambient, "Aware")], None)
-            }
+            NoiseControl::AudioModes => (AUDIO_MODES.map(|(_, listed, name)| mode(listed, name)).to_vec(), None),
         };
         let features = [
             (self.voice_prompts, Feature::VoicePrompts),
@@ -251,6 +261,10 @@ pub struct BoseDriver {
     read_devices_at: Option<Instant>,
     /// The noise cancelling step to go back to for ambient sound.
     ambient_step: u8,
+    /// The audio modes to choose from, by their indexes.
+    audio_modes: BTreeMap<u8, Mode>,
+    /// The index of the audio mode it's in.
+    audio_mode: Option<u8>,
 }
 
 impl BoseDriver {
@@ -265,6 +279,8 @@ impl BoseDriver {
             paired: Vec::new(),
             read_devices_at: None,
             ambient_step: MOST_OUTSIDE_SOUND,
+            audio_modes: BTreeMap::new(),
+            audio_mode: None,
         }
     }
 
@@ -296,6 +312,12 @@ impl BoseDriver {
         if model.paired_devices {
             self.read_devices();
         }
+        if model.noise == NoiseControl::AudioModes {
+            self.audio_modes = AUDIO_MODES.map(|(index, mode, name)| (index, Mode { mode, name: name.into() })).into();
+        }
+        if model.lists_modes {
+            self.requests.push(Packet::start(Function::AUDIO_MODES, Vec::new()), |_| false);
+        }
         Update::Device(self.device.clone())
     }
 
@@ -319,6 +341,38 @@ impl BoseDriver {
 
     fn set_noise_step(&mut self, step: u8, now: Instant) -> Vec<Frame> {
         self.request(Packet::set_get(Function::NOISE_STEPS, vec![step, STEP_ON]), now)
+    }
+
+    /// The mode it's in, of the ones it lists. Others are a mode deleted while
+    /// it was on, or none at all.
+    fn current_mode(&self) -> Option<Update> {
+        let mode = self.audio_modes.get(&self.audio_mode?);
+        Some(mode.map_or(Update::OtherMode, |mode| Update::Mode(mode.mode)))
+    }
+
+    /// Adds a mode the headset listed to the ones to choose from, or removes
+    /// it when it's an empty place for one of the wearer's own.
+    fn list_mode(&mut self, payload: &[u8]) -> Vec<Update> {
+        let &[index, _, _, editable, edited, _, ref rest @ ..] = payload else { return Vec::new() };
+        let Some(name) = rest.get(..MODE_NAME_LENGTH) else { return Vec::new() };
+        let mode = match index {
+            _ if editable != 0 => (edited != 0).then_some(ListeningMode::Custom { index }),
+            IMMERSION => Some(ListeningMode::Immersion),
+            CINEMA => Some(ListeningMode::Cinema),
+            _ => AUDIO_MODES.iter().find(|(known, ..)| *known == index).map(|(_, mode, _)| *mode),
+        };
+        let name = String::from_utf8_lossy(name).trim_end_matches('\0').to_owned();
+        let listed = mode.map(|mode| Mode { mode, name });
+        if self.audio_modes.get(&index) == listed.as_ref() {
+            return Vec::new();
+        }
+        match listed {
+            Some(mode) => self.audio_modes.insert(index, mode),
+            None => self.audio_modes.remove(&index),
+        };
+        self.device.modes = self.audio_modes.values().cloned().collect();
+        let current = self.current_mode().filter(|_| self.audio_mode == Some(index));
+        std::iter::once(Update::Device(self.device.clone())).chain(current).collect()
     }
 
     fn read_devices(&mut self) {
@@ -371,6 +425,9 @@ impl BoseDriver {
         match packet.function {
             Function::NOISE_STEPS if self.noise_control(NoiseControl::Steps) => self.noise_step(&packet.payload),
             Function::BATTERY if self.model.is_some_and(|model| model.earbuds) => earbud_batteries(&packet.payload),
+            Function::AUDIO_MODE_CONFIG if self.model.is_some_and(|model| model.lists_modes) => {
+                self.list_mode(&packet.payload)
+            }
             _ => self.update_value(packet).into_iter().collect(),
         }
     }
@@ -388,10 +445,9 @@ impl BoseDriver {
                 let level = *payload.first()?;
                 NOISE_LEVELS.iter().find(|(_, code)| *code == level).map(|(mode, _)| Update::Mode(*mode))
             }
-            // Other indexes are modes the wearer made in Bose's app.
             Function::AUDIO_MODE if self.noise_control(NoiseControl::AudioModes) => {
-                let index = *payload.first()?;
-                AUDIO_MODES.iter().find(|(_, code)| *code == index).map(|(mode, _)| Update::Mode(*mode))
+                self.audio_mode = Some(*payload.first()?);
+                self.current_mode()
             }
             Function::VOICE_PROMPTS => {
                 let byte = *payload.first()?;
@@ -457,7 +513,9 @@ impl Driver for BoseDriver {
                         self.set_noise_step(step, now)
                     }
                     Some(NoiseControl::AudioModes) => {
-                        let Some(&(_, index)) = AUDIO_MODES.iter().find(|(audio_mode, _)| *audio_mode == mode) else {
+                        let Some(index) =
+                            self.audio_modes.iter().find(|(_, listed)| listed.mode == mode).map(|(index, _)| *index)
+                        else {
                             return Vec::new();
                         };
                         let frames = self.request(Packet::start(Function::AUDIO_MODE, vec![index, SILENTLY]), now);
@@ -796,6 +854,18 @@ mod tests {
         assert_eq!(driver.refresh(now), [vec![0x02, 0x02, 0x01, 0x00]]);
     }
 
+    fn mode_names(device: &Device) -> Vec<&str> {
+        device.modes.iter().map(|mode| mode.name.as_str()).collect()
+    }
+
+    /// An audio mode as the headset lists it: what comes before its name, the
+    /// name, and what comes after.
+    fn listed_mode(start: [u8; 6], name: &str, end: &[u8]) -> Vec<u8> {
+        let mut padded = [0; MODE_NAME_LENGTH];
+        padded[..name.len()].copy_from_slice(name.as_bytes());
+        status(Function::AUDIO_MODE_CONFIG, &[&start[..], &padded, end].concat())
+    }
+
     // Per bosectl, checked on a QuietComfort 45 on firmware 4.0.4: "Quiet" is
     // mode 0 and "Aware" mode 1.
     #[test]
@@ -803,14 +873,16 @@ mod tests {
         let now = Instant::now();
         let (mut driver, device, output) = newer_model([0x40, 0x39], now);
         assert_eq!(device.model, "QuietComfort 45");
-        assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
+        assert_eq!(mode_names(&device), ["Quiet", "Aware"]);
         assert_eq!(device.features, [Feature::VoicePrompts]);
         assert!(device.ambient.is_none());
         assert_eq!(output.writes, [vec![0x1f, 0x03, 0x01, 0x00]]);
         let output = driver.receive(&status(Function::AUDIO_MODE, &[0x00]), now);
         assert_eq!(output.updates, [Update::Mode(ListeningMode::NoiseCancelling)]);
         assert_eq!(output.writes, [vec![0x01, 0x03, 0x01, 0x00]]);
-        driver.receive(&status(Function::VOICE_PROMPTS, &[0x21]), now);
+        let output = driver.receive(&status(Function::VOICE_PROMPTS, &[0x21]), now);
+        assert_eq!(output.writes, [vec![0x1f, 0x01, 0x05, 0x00]]);
+        driver.receive(&[0x1f, 0x01, 0x07, 0x00], now);
 
         // Silently, then read back once the switch is under way.
         assert_eq!(driver.set(Setting::Mode(ListeningMode::Ambient), now), [vec![0x1f, 0x03, 0x05, 0x02, 0x01, 0x00]]);
@@ -818,9 +890,72 @@ mod tests {
         assert_eq!(output.writes, [vec![0x1f, 0x03, 0x01, 0x00]]);
         let output = driver.receive(&status(Function::AUDIO_MODE, &[0x01]), now);
         assert_eq!(output.updates, [Update::Mode(ListeningMode::Ambient)]);
-        // A mode the wearer made in Bose's app.
-        assert!(driver.receive(&status(Function::AUDIO_MODE, &[0x02]), now).updates.is_empty());
+        // One that isn't listed.
+        assert_eq!(driver.receive(&status(Function::AUDIO_MODE, &[0x02]), now).updates, [Update::OtherMode]);
         assert!(driver.set(Setting::AmbientLevel(5), now).is_empty());
+    }
+
+    // What a QuietComfort Ultra Headphones (2nd Gen) on firmware 10.12.14
+    // lists: four modes and seven empty places for the wearer's own.
+    #[test]
+    fn lists_the_modes_of_the_quietcomfort_ultra() {
+        let now = Instant::now();
+        let (mut driver, _, _) = newer_model([0x40, 0x82], now);
+        // It's in Cinema, which it hasn't listed yet.
+        let output = driver.receive(&status(Function::AUDIO_MODE, &[0x03]), now);
+        assert_eq!(output.updates, [Update::OtherMode]);
+        driver.receive(&status(Function::VOICE_PROMPTS, &[0x41, 0x00, 0x00, 0x81, 0x02, 0x00, 0x00]), now);
+        let output = driver.receive(&status(Function::AUTO_PAUSE, &[0x01]), now);
+        assert_eq!(output.writes, [vec![0x1f, 0x01, 0x05, 0x00]]);
+        driver.receive(&[0x1f, 0x01, 0x07, 0x00], now);
+
+        let quiet = listed_mode([0, 0, 0x01, 0, 0, 1], "Quiet", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        let aware = listed_mode([1, 0, 0x02, 0, 0, 1], "Aware", &[0, 0, 0, 2, 0x0a, 0, 0, 0, 0, 1]);
+        assert!(driver.receive(&[quiet, aware].concat(), now).updates.is_empty());
+        let immersion = listed_mode([2, 0, 0x22, 0, 0, 1], "Immersion", &[0, 0, 0, 0, 0, 0, 2, 0, 0, 1]);
+        assert!(matches!(&driver.receive(&immersion, now).updates[..], [Update::Device(_)]));
+        let cinema = listed_mode([3, 0, 0x24, 0, 0, 0], "Cinema", &[0, 0, 0, 0, 0, 0, 1, 0, 0, 1]);
+        let updates = driver.receive(&cinema, now).updates;
+        let [Update::Device(device), Update::Mode(ListeningMode::Cinema)] = &updates[..] else { panic!("{updates:?}") };
+        assert_eq!(mode_names(device), ["Quiet", "Aware", "Immersion", "Cinema"]);
+        for index in 4..=10 {
+            let empty = listed_mode([index, 0, 0, 1, 0, 0], "None", &[0, 0, 0, 0x1d, 0x0a, 0, 0, 1, 0, 1]);
+            assert!(driver.receive(&empty, now).updates.is_empty());
+        }
+
+        assert_eq!(
+            driver.set(Setting::Mode(ListeningMode::Immersion), now),
+            [vec![0x1f, 0x03, 0x05, 0x02, 0x02, 0x00]]
+        );
+    }
+
+    // Two modes a wearer made on a QuietComfort Headphones, as bosectl
+    // recorded them.
+    #[test]
+    fn offers_the_wearers_own_modes() {
+        let now = Instant::now();
+        let (mut driver, _, _) = newer_model([0x40, 0x75], now);
+        driver.receive(&status(Function::AUDIO_MODE, &[0x03]), now);
+        driver.receive(&status(Function::VOICE_PROMPTS, &[0x21]), now);
+        driver.receive(&[0x1f, 0x01, 0x07, 0x00], now);
+
+        driver.receive(&listed_mode([2, 0, 0x07, 1, 1, 0], "Commute", &[0, 0, 0, 9, 0, 0, 0, 0, 1]), now);
+        let updates =
+            driver.receive(&listed_mode([3, 0, 0x0c, 1, 1, 0], "Music", &[0, 0, 0, 9, 5, 0, 0, 0, 0]), now).updates;
+        let [Update::Device(device), Update::Mode(ListeningMode::Custom { index: 3 })] = &updates[..] else {
+            panic!("{updates:?}")
+        };
+        assert_eq!(mode_names(device), ["Quiet", "Aware", "Commute", "Music"]);
+        assert_eq!(
+            driver.set(Setting::Mode(ListeningMode::Custom { index: 2 }), now),
+            [vec![0x1f, 0x03, 0x05, 0x02, 0x02, 0x00]]
+        );
+
+        // Deleted while it's on.
+        let updates = driver.receive(&listed_mode([3, 0, 0, 1, 0, 0], "None", &[0; 9]), now).updates;
+        let [Update::Device(device), Update::OtherMode] = &updates[..] else { panic!("{updates:?}") };
+        assert_eq!(mode_names(device), ["Quiet", "Aware", "Commute"]);
+        assert!(driver.set(Setting::Mode(ListeningMode::Custom { index: 3 }), now).is_empty());
     }
 
     #[test]
@@ -828,7 +963,7 @@ mod tests {
         let now = Instant::now();
         let (_, device, _) = newer_model([0x40, 0x2f], now);
         assert_eq!(device.model, "QuietComfort Earbuds");
-        assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
+        assert_eq!(mode_names(&device), ["Quiet", "Aware"]);
         assert!(!device.power_off);
         let (_, device, _) = newer_model([0x40, 0x75], now);
         assert_eq!(device.model, "QuietComfort Headphones");
@@ -841,7 +976,7 @@ mod tests {
         let now = Instant::now();
         let (mut driver, device, output) = newer_model([0x40, 0x82], now);
         assert_eq!(device.model, "QuietComfort Ultra Headphones (2nd Gen)");
-        assert_eq!(device.modes.iter().map(|mode| mode.name).collect::<Vec<_>>(), ["Quiet", "Aware"]);
+        assert_eq!(mode_names(&device), ["Quiet", "Aware"]);
         assert_eq!(device.features, [Feature::VoicePrompts, Feature::PauseWhenTakenOff]);
         assert_eq!(device.battery, BatteryLayout::Single);
         assert_eq!(output.updates, [Update::Battery(Battery { level: 60, charging: false })]);
@@ -854,6 +989,8 @@ mod tests {
         assert_eq!(output.writes, [vec![0x01, 0x18, 0x01, 0x00]]);
         let output = driver.receive(&[0x01, 0x18, 0x03, 0x01, 0x01], now);
         assert_eq!(output.updates, [Update::Feature(Feature::PauseWhenTakenOff, true)]);
+        assert_eq!(output.writes, [vec![0x1f, 0x01, 0x05, 0x00]]);
+        driver.receive(&[0x1f, 0x01, 0x07, 0x00], now);
 
         assert_eq!(
             driver.set(Setting::Feature(Feature::PauseWhenTakenOff, false), now),

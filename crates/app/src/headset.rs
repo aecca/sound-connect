@@ -128,6 +128,7 @@ impl Headset {
             Update::Earbuds { left, right } => (self.left_battery, self.right_battery) = (left, right),
             Update::CaseBattery(battery) => self.case_battery = Some(battery),
             Update::Mode(mode) => self.mode = Some(mode),
+            Update::OtherMode => self.mode = None,
             Update::AmbientLevel(level) => self.ambient_level = Some(level),
             Update::FocusOnVoice(on) => self.focus_on_voice = Some(on),
             Update::Feature(feature, on) => {

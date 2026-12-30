@@ -37,6 +37,9 @@ pub enum ListeningMode {
     WindReduction,
     Ambient,
     Off,
+    Immersion,
+    Cinema,
+    Custom { index: u8 },
 }
 
 #[uniffi::remote(Enum)]
@@ -216,6 +219,7 @@ pub enum Update {
     Earbuds { left: Option<Battery>, right: Option<Battery> },
     CaseBattery { battery: Battery },
     Mode { mode: ListeningMode },
+    OtherMode,
     AmbientLevel { level: u8 },
     FocusOnVoice { on: bool },
     Feature { feature: Feature, on: bool },
@@ -447,7 +451,7 @@ impl From<sc_core::Device> for Device {
             brand: device.brand,
             model: device.model,
             battery: device.battery,
-            modes: device.modes.into_iter().map(|mode| Mode { mode: mode.mode, name: mode.name.to_owned() }).collect(),
+            modes: device.modes.into_iter().map(|mode| Mode { mode: mode.mode, name: mode.name }).collect(),
             ambient: device.ambient.map(|ambient| Ambient {
                 min_level: *ambient.levels.start(),
                 max_level: *ambient.levels.end(),
@@ -581,6 +585,7 @@ impl From<sc_core::Update> for Update {
             U::Earbuds { left, right } => Self::Earbuds { left, right },
             U::CaseBattery(battery) => Self::CaseBattery { battery },
             U::Mode(mode) => Self::Mode { mode },
+            U::OtherMode => Self::OtherMode,
             U::AmbientLevel(level) => Self::AmbientLevel { level },
             U::FocusOnVoice(on) => Self::FocusOnVoice { on },
             U::Feature(feature, on) => Self::Feature { feature, on },
