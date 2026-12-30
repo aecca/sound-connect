@@ -18,8 +18,10 @@ use std::time::Duration;
 use gpui_kit::*;
 use sc_core::{Device, ListeningMode, Mode, Setting};
 
+use crate::calls::Calls;
 use crate::headset::{Connection, Headset};
-use crate::{status, tray};
+use crate::settings::Settings;
+use crate::{remote, status, tray};
 
 /// How long the command waits for the app to answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,6 +39,9 @@ Commands:
   status                   Show the headphones' mode and battery
   status --json            The same as JSON, for scripts and status bars
   status [--json] --follow Show it again whenever it changes
+  settings                 Show every setting as JSON, and its choices
+  settings --follow        Show them again whenever one changes
+  set <setting> <value>    Change one of them, e.g. set dsee on
   --version                Show the version";
 
 /// Runs the `sound-connect` command with these arguments.
@@ -45,6 +50,12 @@ pub fn run(args: &[String]) -> ExitCode {
     let command = match args[..] {
         ["mode", mode] => Some(format!("mode {mode}")),
         ["status", ref flags @ ..] => status_command(flags),
+        ["settings"] => Some("settings".into()),
+        ["settings", "--follow"] => Some("settings follow".into()),
+        // One line is one command.
+        ["set", key, value] if !key.contains([' ', '\n']) && !value.contains('\n') => {
+            Some(format!("set {key} {value}"))
+        }
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -182,9 +193,27 @@ struct Followers(Vec<Follower>);
 impl Global for Followers {}
 
 struct Follower {
-    json: bool,
+    format: Format,
     answers: Answers,
     last: String,
+}
+
+/// What a client asked to be told.
+#[derive(Clone, Copy)]
+enum Format {
+    Text,
+    Json,
+    Settings,
+}
+
+impl Format {
+    fn line(self, headset: &Entity<Headset>, cx: &App) -> String {
+        match self {
+            Self::Text => status::text(headset.read(cx)),
+            Self::Json => status::json(headset.read(cx)),
+            Self::Settings => remote::current(headset, cx),
+        }
+    }
 }
 
 /// Starts answering commands on the socket [`claim`] got.
@@ -207,6 +236,9 @@ pub fn serve(instance: Instance, headset: Entity<Headset>, cx: &mut App) {
 
     cx.set_global(Followers(Vec::new()));
     cx.observe(&headset, |headset, cx| tell_followers(&headset, cx)).detach();
+    let (for_settings, for_calls) = (headset.clone(), headset.clone());
+    cx.observe_global::<Settings>(move |cx| tell_followers(&for_settings, cx)).detach();
+    cx.observe_global::<Calls>(move |cx| tell_followers(&for_calls, cx)).detach();
     cx.spawn(async move |cx| {
         while let Ok(request) = received.recv().await {
             cx.update(|cx| handle(request, &headset, cx));
@@ -243,16 +275,24 @@ fn serve_client(mut stream: UnixStream, requests: &async_channel::Sender<Request
 fn handle(request: Request, headset: &Entity<Headset>, cx: &mut App) {
     let words: Vec<&str> = request.command.split(' ').collect();
     let answer = match words[..] {
+        ["set", key, _, ..] => {
+            let value = request.command.splitn(3, ' ').nth(2).unwrap_or_default();
+            remote::set(headset, key, value, cx)
+        }
         ["show"] => {
             tray::show(headset, cx);
             Ok(String::new())
         }
         ["mode", mode] => headset.update(cx, |headset, cx| switch_mode(headset, mode, cx)),
-        ["status", ref options @ ..] => {
-            let json = options.contains(&"json");
-            let line = if json { status::json(headset.read(cx)) } else { status::text(headset.read(cx)) };
+        [what @ ("status" | "settings"), ref options @ ..] => {
+            let format = match what {
+                "settings" => Format::Settings,
+                _ if options.contains(&"json") => Format::Json,
+                _ => Format::Text,
+            };
+            let line = format.line(headset, cx);
             if options.contains(&"follow") {
-                let follower = Follower { json, answers: request.answers.clone(), last: line.clone() };
+                let follower = Follower { format, answers: request.answers.clone(), last: line.clone() };
                 cx.global_mut::<Followers>().0.push(follower);
             }
             Ok(line)
@@ -264,15 +304,16 @@ fn handle(request: Request, headset: &Entity<Headset>, cx: &mut App) {
 
 /// Tells each follower the status, if it changed since they last heard.
 fn tell_followers(headset: &Entity<Headset>, cx: &mut App) {
-    let (json, text) = (status::json(headset.read(cx)), status::text(headset.read(cx)));
-    cx.global_mut::<Followers>().0.retain_mut(|follower| {
-        let line = if follower.json { &json } else { &text };
-        if *line == follower.last {
+    let mut followers = std::mem::take(&mut cx.global_mut::<Followers>().0);
+    followers.retain_mut(|follower| {
+        let line = follower.format.line(headset, cx);
+        if line == follower.last {
             return !follower.answers.is_closed();
         }
-        follower.last.clone_from(line);
-        follower.answers.try_send(Ok(line.clone())).is_ok()
+        follower.last.clone_from(&line);
+        follower.answers.try_send(Ok(line)).is_ok()
     });
+    cx.global_mut::<Followers>().0 = followers;
 }
 
 /// Switches to `mode`, a mode's ID or "next", and says which mode that is.

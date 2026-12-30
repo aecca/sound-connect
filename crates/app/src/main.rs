@@ -11,6 +11,7 @@ mod microphone;
 mod mode_pop_up;
 mod notification;
 mod panel;
+mod remote;
 mod settings;
 mod status;
 mod tray;
