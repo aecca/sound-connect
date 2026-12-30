@@ -57,6 +57,13 @@ impl Function {
     /// The current audio mode, by its index; started with the index and
     /// whether to announce it.
     pub const AUDIO_MODE: Self = Self { block: 31, id: 3 };
+    /// Started to have every audio mode reported, each as an
+    /// [`AUDIO_MODE_CONFIG`](Self::AUDIO_MODE_CONFIG).
+    pub const AUDIO_MODES: Self = Self { block: 31, id: 1 };
+    /// An audio mode: its index, two bytes naming its voice prompt, whether
+    /// the wearer can edit it, whether they have, a byte about favorites and
+    /// 32 bytes of name, then how it sounds.
+    pub const AUDIO_MODE_CONFIG: Self = Self { block: 31, id: 6 };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

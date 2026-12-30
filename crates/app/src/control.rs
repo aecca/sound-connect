@@ -34,8 +34,9 @@ With no command, opens Sound Connect, or its panel when it's already open.
 Commands:
   mode next                Switch to the next listening mode
   mode <mode>              Switch to off, ambient, noise-cancelling,
-                           noise-cancelling-low or wind-reduction, when the
-                           headphones have it
+                           noise-cancelling-low, wind-reduction, immersion,
+                           cinema or custom-<number>, when the headphones
+                           have it
   status                   Show the headphones' mode and battery
   status --json            The same as JSON, for scripts and status bars
   status [--json] --follow Show it again whenever it changes
@@ -355,9 +356,9 @@ mod tests {
     fn bose() -> Device {
         let mut device = Device::unidentified(Brand::Bose, "QuietComfort 35 II");
         device.modes = vec![
-            Mode { mode: Off, name: "Off" },
-            Mode { mode: NoiseCancellingLow, name: "Low" },
-            Mode { mode: NoiseCancelling, name: "High" },
+            Mode { mode: Off, name: "Off".into() },
+            Mode { mode: NoiseCancellingLow, name: "Low".into() },
+            Mode { mode: NoiseCancelling, name: "High".into() },
         ];
         device
     }
@@ -365,9 +366,9 @@ mod tests {
     #[test]
     fn picks_the_mode_asked_for() {
         let device = bose();
-        assert_eq!(mode_for(&device, Some(Off), "noise-cancelling").map(|mode| mode.name), Ok("High"));
-        assert_eq!(mode_for(&device, Some(NoiseCancelling), "next").map(|mode| mode.name), Ok("Off"));
-        assert_eq!(mode_for(&device, None, "next").map(|mode| mode.name), Ok("Off"));
+        assert_eq!(mode_for(&device, Some(Off), "noise-cancelling").map(|mode| mode.name.as_str()), Ok("High"));
+        assert_eq!(mode_for(&device, Some(NoiseCancelling), "next").map(|mode| mode.name.as_str()), Ok("Off"));
+        assert_eq!(mode_for(&device, None, "next").map(|mode| mode.name.as_str()), Ok("Off"));
     }
 
     #[test]

@@ -151,7 +151,8 @@ final class StatusMenu: NSObject {
     /// cut off beside the battery level on menu bars without a camera notch.
     private func updateIcon() {
         let mode = model.device?.modes.first { $0.mode == model.mode }
-        let description = mode.map { "Sound Connect: \($0.name)" } ?? "Sound Connect: not connected"
+        let state = mode?.name ?? (model.device == nil ? "not connected" : "connected")
+        let description = "Sound Connect: \(state)"
         let image = NSImage(systemSymbolName: "beats.headphones", accessibilityDescription: description)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
         image?.isTemplate = true

@@ -17,7 +17,7 @@
 ## Features
 
 - **No phone needed**: Everything you'd open your headphones' phone app for, one click away in your menu bar or system tray
-- **Noise control**: Switch between Noise Cancelling, Ambient Sound and Off, choose how much outside sound you hear, turn on Focus on Voice, and tune noise cancelling to how you wear them
+- **Noise control**: Switch between Noise Cancelling, Ambient Sound and Off, or between Quiet, Aware, Immersion, Cinema and your own modes on Bose headphones that have them, choose how much outside sound you hear, turn on Focus on Voice, and tune noise cancelling to how you wear them
 - **Hear yourself on calls**: Switches to Ambient Sound on its own when a call starts, and back when it ends
 - **Shape your sound**: Pick an equalizer preset or make your own, turn on DSEE Extreme to bring back detail in compressed music, and choose sound quality over a steadier connection
 - **Battery at a glance**: See each earbud and the case, get a notification when it runs low, and on a Mac, see it next to the menu bar icon
@@ -77,7 +77,7 @@ On Linux, add a keyboard shortcut in your system settings that runs this command
 sound-connect mode next
 ```
 
-To go straight to one mode, use `sound-connect mode ambient`, `sound-connect mode noise-cancelling` or `sound-connect mode off` instead, or `noise-cancelling-low` and `wind-reduction` on headphones that have them. If your computer says it can't find `sound-connect`, log out and back in once after installing. On GNOME, shortcuts are in Settings › Keyboard › Keyboard Shortcuts › Custom Shortcuts. On Omarchy and other Hyprland setups, add it to your Hyprland key bindings.
+To go straight to one mode, use `sound-connect mode ambient`, `sound-connect mode noise-cancelling` or `sound-connect mode off` instead, or `noise-cancelling-low`, `wind-reduction`, `immersion` and `cinema` on headphones that have them. Modes you made in Bose's app are `custom-` and a number; `sound-connect status --json` shows it while one is on. If your computer says it can't find `sound-connect`, log out and back in once after installing. On GNOME, shortcuts are in Settings › Keyboard › Keyboard Shortcuts › Custom Shortcuts. On Omarchy and other Hyprland setups, add it to your Hyprland key bindings.
 
 ## Shortcuts, Scripts and Status Bars
 
@@ -85,7 +85,7 @@ On a Mac, these links switch modes from the Shortcuts app, Raycast, Alfred or Te
 
 - `soundconnect://mode/next`
 - `soundconnect://mode/ambient`, `soundconnect://mode/noise-cancelling` or `soundconnect://mode/off`
-- `soundconnect://mode/noise-cancelling-low` and `soundconnect://mode/wind-reduction`, on headphones that have them
+- `soundconnect://mode/noise-cancelling-low`, `soundconnect://mode/wind-reduction`, `soundconnect://mode/immersion` and `soundconnect://mode/cinema`, on headphones that have them
 
 On Linux, `sound-connect status` shows the mode and battery level, and `sound-connect status --json` gives the same for scripts. Add `--follow` to keep it coming whenever something changes. For example, a [Waybar](https://github.com/Alexays/Waybar) module that shows the battery and switches modes when clicked:
 

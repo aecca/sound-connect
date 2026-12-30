@@ -196,7 +196,7 @@ impl Panel {
             let selected = current == Some(mode.mode);
             let setting = Setting::Mode(mode.mode);
             h_flex()
-                .id(mode.name)
+                .id(SharedString::from(mode.mode.id()))
                 .px_2()
                 .py_1()
                 .gap_2p5()
@@ -209,7 +209,7 @@ impl Panel {
                     if selected { p.accent } else { p.fill },
                     if selected { white() } else { p.label },
                 ))
-                .child(mode.name)
+                .child(mode.name.clone())
                 .on_click(move |_, _, cx| headset.update(cx, |headset, cx| headset.change(setting.clone(), cx)))
         }))
     }
@@ -715,6 +715,7 @@ fn mode_icon(mode: ListeningMode) -> &'static str {
         }
         ListeningMode::Ambient => "icons/ear.svg",
         ListeningMode::Off => "icons/circle-off.svg",
+        ListeningMode::Immersion | ListeningMode::Cinema | ListeningMode::Custom { .. } => "icons/headphones.svg",
     }
 }
 

@@ -99,7 +99,7 @@ pub struct Battery {
     pub charging: bool,
 }
 
-/// How much outside sound the headset lets in.
+/// How much outside sound the headset lets in, and how it plays the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ListeningMode {
     NoiseCancelling,
@@ -110,33 +110,55 @@ pub enum ListeningMode {
     /// Lets outside sound in (Sony's "Ambient Sound").
     Ambient,
     Off,
+    /// Spatial audio that follows the wearer's head (Bose's "Immersion").
+    Immersion,
+    /// Spatial audio that stays in front, for films (Bose's "Cinema").
+    Cinema,
+    /// A mode the wearer made in the brand's own app, by its place in the
+    /// headset's list.
+    Custom {
+        index: u8,
+    },
 }
 
 impl ListeningMode {
-    pub const ALL: [Self; 5] =
-        [Self::NoiseCancelling, Self::NoiseCancellingLow, Self::WindReduction, Self::Ambient, Self::Off];
+    /// Every mode but the wearer's own.
+    pub const BUILT_IN: [Self; 7] = [
+        Self::NoiseCancelling,
+        Self::NoiseCancellingLow,
+        Self::WindReduction,
+        Self::Ambient,
+        Self::Off,
+        Self::Immersion,
+        Self::Cinema,
+    ];
 
     /// A name that stays the same, for commands and scripts.
-    pub fn id(self) -> &'static str {
+    pub fn id(self) -> String {
         match self {
-            Self::NoiseCancelling => "noise-cancelling",
-            Self::NoiseCancellingLow => "noise-cancelling-low",
-            Self::WindReduction => "wind-reduction",
-            Self::Ambient => "ambient",
-            Self::Off => "off",
+            Self::NoiseCancelling => "noise-cancelling".into(),
+            Self::NoiseCancellingLow => "noise-cancelling-low".into(),
+            Self::WindReduction => "wind-reduction".into(),
+            Self::Ambient => "ambient".into(),
+            Self::Off => "off".into(),
+            Self::Immersion => "immersion".into(),
+            Self::Cinema => "cinema".into(),
+            Self::Custom { index } => format!("custom-{index}"),
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.id() == id)
+        let custom = id.strip_prefix("custom-").and_then(|index| index.parse().ok());
+        Self::BUILT_IN.into_iter().chain(custom.map(|index| Self::Custom { index })).find(|mode| mode.id() == id)
     }
 }
 
-/// A listening mode under the name the brand gives it, e.g. Bose's "High".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A listening mode under the name the brand gives it, e.g. Bose's "High", or
+/// the wearer.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mode {
     pub mode: ListeningMode,
-    pub name: &'static str,
+    pub name: String,
 }
 
 /// What can be adjusted in [`ListeningMode::Ambient`].
@@ -383,6 +405,8 @@ pub enum Update {
     },
     CaseBattery(Battery),
     Mode(ListeningMode),
+    /// It's in a mode that isn't one of [`Device::modes`].
+    OtherMode,
     AmbientLevel(u8),
     FocusOnVoice(bool),
     Feature(Feature, bool),
@@ -447,7 +471,7 @@ mod tests {
         let mut device = Device::unidentified(Brand::Sony, "WH-1000XM5");
         assert_eq!(device.mode_after(None), None);
         device.modes = [ListeningMode::Off, ListeningMode::Ambient, ListeningMode::NoiseCancelling]
-            .map(|mode| Mode { mode, name: "" })
+            .map(|mode| Mode { mode, name: String::new() })
             .to_vec();
         assert_eq!(device.mode_after(Some(ListeningMode::Off)), Some(ListeningMode::Ambient));
         assert_eq!(device.mode_after(Some(ListeningMode::NoiseCancelling)), Some(ListeningMode::Off));
@@ -458,10 +482,12 @@ mod tests {
 
     #[test]
     fn names_modes_for_scripts() {
-        for mode in ListeningMode::ALL {
-            assert_eq!(ListeningMode::from_id(mode.id()), Some(mode));
+        for mode in ListeningMode::BUILT_IN.into_iter().chain([ListeningMode::Custom { index: 4 }]) {
+            assert_eq!(ListeningMode::from_id(&mode.id()), Some(mode));
         }
-        assert_eq!(ListeningMode::from_id("Ambient"), None);
+        for unknown in ["Ambient", "custom-", "custom-04", "custom-256"] {
+            assert_eq!(ListeningMode::from_id(unknown), None);
+        }
     }
 
     #[test]

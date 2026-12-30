@@ -268,7 +268,11 @@ impl Profile {
             (self.noise_cancelling, ListeningMode::NoiseCancelling, "Noise Cancelling"),
             (self.wind_reduction, ListeningMode::WindReduction, "Wind Noise Reduction"),
         ];
-        let modes = switches.into_iter().filter(|(has, ..)| *has).map(|(_, mode, name)| Mode { mode, name }).collect();
+        let modes = switches
+            .into_iter()
+            .filter(|(has, ..)| *has)
+            .map(|(_, mode, name)| Mode { mode, name: name.into() })
+            .collect();
         let features = [
             (self.speak_to_chat, Feature::SpeakToChat),
             (self.dsee, Feature::Dsee),

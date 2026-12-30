@@ -347,6 +347,9 @@ extension ListeningMode {
         case .noiseCancelling: "person.crop.circle.fill"
         case .noiseCancellingLow: "person.crop.circle.badge.minus"
         case .windReduction: "wind"
+        case .immersion: "rotate.3d"
+        case .cinema: "film"
+        case .custom: "slider.horizontal.3"
         }
     }
 }
