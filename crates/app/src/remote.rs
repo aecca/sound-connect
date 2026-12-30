@@ -329,7 +329,7 @@ mod tests {
 
     fn earbuds() -> Headset {
         let mut device = Device::unidentified(Brand::Sony, "WF-1000XM6");
-        device.modes = vec![Mode { mode: ListeningMode::Ambient, name: "Ambient Sound" }];
+        device.modes = vec![Mode { mode: ListeningMode::Ambient, name: "Ambient Sound".into() }];
         device.ambient = Some(Ambient { levels: 1..=20, focus_on_voice: true });
         device.features = vec![Feature::SpeakToChat, Feature::Dsee];
         device.auto_off = vec![AutoOff::Never, AutoOff::Minutes(30)];
