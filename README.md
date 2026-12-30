@@ -99,6 +99,8 @@ On Linux, `sound-connect status` shows the mode and battery level, and `sound-co
 }
 ```
 
+To build a panel of your own, `sound-connect settings` prints every setting your headphones have, with the choices for each, as one line of JSON. It takes `--follow` too. `sound-connect set` changes one, for example `sound-connect set dsee on`, `sound-connect set ambient-level 12` or `sound-connect set equalizer heavy`.
+
 ## Supported Headphones
 
 **Sony**
