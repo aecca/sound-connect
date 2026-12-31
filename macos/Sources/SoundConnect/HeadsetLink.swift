@@ -35,6 +35,10 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
     private var openDeadline: Timer?
     private var timers: [Timer] = []
     private var connectNotification: IOBluetoothUserNotification?
+    /// The audio devices macOS said are connected, by address, each with the
+    /// notification that tells when it disconnects. For one that's in the
+    /// paired devices twice, `isConnected` can say no the whole time.
+    private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
 
     init(model: HeadsetModel) {
         self.model = model
@@ -52,12 +56,14 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
         retry = nil
         guard channel == nil, !connectingManually else { return }
 
-        let devices = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
+        var addresses: Set<String?> = []
+        let devices = ((IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? [])
+            .filter { addresses.insert($0.addressString).inserted }
         model.disconnectedHeadsets = devices
-            .filter { !$0.isConnected() && Self.controlService(of: $0) != nil }
+            .filter { !isConnected($0) && Self.controlService(of: $0) != nil }
             .map(\.nameOrAddress)
 
-        for device in devices where device.isConnected() {
+        for device in devices where isConnected(device) {
             guard let (service, _) = Self.controlService(of: device),
                 let channelID = Self.protocolChannel(of: device, service: service)
             else {
@@ -94,10 +100,24 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
     }
 
     @objc private func deviceConnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard channel == nil, Self.isAudio(device) else { return }
+        guard Self.isAudio(device) else { return }
+        if let address = device.addressString, disconnectNotifications[address] == nil {
+            disconnectNotifications[address] = device.register(
+                forDisconnectNotification: self, selector: #selector(deviceDisconnected(_:device:)))
+        }
+        guard channel == nil else { return }
         failures = 0
         // Give the headset a moment to finish setting up audio.
         scheduleAttempt(after: 1.5)
+    }
+
+    @objc private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        note.unregister()
+        if let address = device.addressString { disconnectNotifications[address] = nil }
+    }
+
+    private func isConnected(_ device: IOBluetoothDevice) -> Bool {
+        device.isConnected() || device.addressString.map { disconnectNotifications[$0] != nil } == true
     }
 
     @objc private func sdpQueryComplete(_ device: IOBluetoothDevice, status: IOReturn) {
@@ -175,7 +195,9 @@ final class HeadsetLink: NSObject, IOBluetoothRFCOMMChannelDelegate {
         timers.forEach { $0.invalidate() }
         timers = []
         model.reset(to: .searching)
-        scheduleAttempt(after: 1)
+        // Disconnecting the headset closes the channel before macOS tells about
+        // the disconnect; trying again before that could connect it again.
+        scheduleAttempt(after: 3)
     }
 
     /// Closes the control channel as the app quits, also while it's still
