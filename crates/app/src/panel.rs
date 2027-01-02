@@ -73,9 +73,8 @@ pub struct Panel {
     /// Asking whether to turn the headphones off, after the first click.
     confirming_power_off: bool,
     was_active: bool,
-    /// Whether the pointer has been over the panel. With focus following the
-    /// mouse, it loses focus before the pointer gets there from the icon.
-    entered: bool,
+    /// Whether it closes when it loses focus.
+    closes_with_focus: bool,
     /// Stays open when it loses focus (development aid).
     pinned: bool,
     _subscriptions: Vec<Subscription>,
@@ -85,13 +84,20 @@ impl Panel {
     pub fn new(headset: Entity<Headset>, pinned: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let slider = ambient_slider(headset.read(cx));
         let ambient_level = cx.new(|_| slider);
+        let panel = window.window_handle();
 
         let subscriptions = vec![
             // Close like a menu when the user clicks anywhere else.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.was_active = true;
-                } else if this.was_active && this.entered && !this.pinned {
+                } else if this.was_active && this.closes_with_focus && !this.pinned {
+                    crate::tray::dismiss(window, cx);
+                }
+            }),
+            cx.observe_keystrokes(move |_, event, window, cx| {
+                // The equalizer's keystrokes come here too.
+                if window.window_handle() == panel && event.keystroke.key == "escape" {
                     crate::tray::dismiss(window, cx);
                 }
             }),
@@ -133,10 +139,18 @@ impl Panel {
             ambient_level,
             confirming_power_off: false,
             was_active: false,
-            entered: false,
+            closes_with_focus: true,
             pinned,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Keeps the panel open without focus until the pointer has been over it.
+    /// With focus following the mouse, it loses focus before the pointer gets
+    /// there from the icon.
+    #[cfg(target_os = "linux")]
+    pub fn wait_for_pointer(&mut self) {
+        self.closes_with_focus = false;
     }
 
     fn header(&self, p: Palette, cx: &App) -> impl IntoElement {
@@ -651,7 +665,7 @@ impl Render for Panel {
 
         v_flex()
             .size_full()
-            .on_mouse_move(cx.listener(|this, _, _, _| this.entered = true))
+            .on_mouse_move(cx.listener(|this, _, _, _| this.closes_with_focus = true))
             .p_1p5()
             .bg(p.background)
             .font_family(".SystemUIFont")

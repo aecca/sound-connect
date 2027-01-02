@@ -178,7 +178,11 @@ pub fn open_window(
     if cx.compositor_name() == "Wayland" && LAYER_SHELL.load(Ordering::Relaxed) {
         match gpui_kit::open_window(layer_options(bounds, cx), cx, &build) {
             Err(error) if error.is::<LayerShellNotSupportedError>() => LAYER_SHELL.store(false, Ordering::Relaxed),
-            result => return result.map(|(handle, _)| handle),
+            result => {
+                let (handle, panel) = result?;
+                panel.update(cx, |panel, _| panel.wait_for_pointer());
+                return Ok(handle);
+            }
         }
     }
     gpui_kit::open_window(super::window_options(bounds), cx, build).map(|(handle, _)| handle)
